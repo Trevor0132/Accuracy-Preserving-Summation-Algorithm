@@ -158,11 +158,11 @@ def run_solution(solution_file, input_file, output_file):
 
 def main():
     cases_dir = "cases"
-    # 将所有python测试一遍，用文件名作为名字
+    # 只选择带solution前缀的.py文件
     solutions = [
         (os.path.splitext(f)[0], f)
         for f in sorted(os.listdir('.'))
-        if f.endswith('.py') and f != os.path.basename(__file__)
+        if f.startswith("solution") and f.endswith('.py') and f != os.path.basename(__file__)
     ]
     
     case_files = sorted([f for f in os.listdir(cases_dir) if f.endswith('.txt')])
