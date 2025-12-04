@@ -185,7 +185,12 @@ def main():
         output(f"生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         output("="*100)
         
-        # 按测试用例分组显示
+        # 初始化统计变量
+        total_scores = {name: 0 for name, _ in solutions}
+        win_counts = {name: 0 for name, _ in solutions}
+        all_results = {}  # 保存所有结果，避免重复计算
+        
+        # 按测试用例分组显示（同时收集统计数据）
         for case_file in case_files:
             input_path = os.path.join(cases_dir, case_file)
             
@@ -210,6 +215,12 @@ def main():
                     try:
                         result = evaluate_solution(input_path, output_path)
                         results.append((name, result))
+                        # 保存结果用于总体统计
+                        if case_file not in all_results:
+                            all_results[case_file] = {}
+                        all_results[case_file][name] = result
+                        # 累加总分
+                        total_scores[name] += result['score']
                         
                         err_str = f"{result['relative_error']:.2e}" if result['relative_error'] > 0 else "0"
                         output(f"{name:<15} {result['W']:>10} {result['C']:>12.4f} {err_str:>15} {result['A']:>8.4f} {result['score']:>12.4f}")
@@ -226,39 +237,12 @@ def main():
                 best = max(results, key=lambda x: x[1]['score'])
                 output(f"{'─'*100}")
                 output(f"  🏆 最佳版本: {best[0]} (得分: {best[1]['score']:.4f})")
+                win_counts[best[0]] += 1
         
-        # 总体统计
+        # 总体统计（使用已收集的数据，无需重复计算）
         output("\n" + "="*100)
         output("总体评估汇总")
         output("="*100)
-        
-        total_scores = {name: 0 for name, _ in solutions}
-        win_counts = {name: 0 for name, _ in solutions}
-        
-        for case_file in case_files:
-            input_path = os.path.join(cases_dir, case_file)
-            
-            results = []
-            for name, solution in solutions:
-                if not os.path.exists(solution):
-                    continue
-                
-                output_path = f"temp_output_{case_file}"
-                
-                if run_solution(solution, input_path, output_path):
-                    try:
-                        result = evaluate_solution(input_path, output_path)
-                        results.append((name, result))
-                        total_scores[name] += result['score']
-                    except:
-                        pass
-                
-                if os.path.exists(output_path):
-                    os.remove(output_path)
-            
-            if results:
-                best = max(results, key=lambda x: x[1]['score'])
-                win_counts[best[0]] += 1
         
         output(f"\n{'版本':<15} {'总分':>15} {'获胜次数':>10}")
         output(f"{'─'*45}")

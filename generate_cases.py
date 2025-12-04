@@ -14,8 +14,21 @@ def generate_case(n, case_type, output_file):
         values = [random.uniform(1.0, 1000.0) for _ in range(n)]
         
     elif case_type == "fp16_safe_large":
-        # FP16安全的大数值（N=100-1000）
-        values = [random.uniform(100.0, 10000.0) for _ in range(n)]
+        # FP16安全的大数值（N=100-1000000）
+        # 对于大N，使用更高效的生成方式
+        if n > 100000:
+            try:
+                import numpy as np
+                np.random.seed(42)
+                values = np.random.uniform(100.0, 10000.0, n).tolist()
+            except ImportError:
+                batch_size = 10000
+                values = []
+                for i in range(0, n, batch_size):
+                    batch = [random.uniform(100.0, 10000.0) for _ in range(min(batch_size, n - i))]
+                    values.extend(batch)
+        else:
+            values = [random.uniform(100.0, 10000.0) for _ in range(n)]
         
     elif case_type == "fp16_overflow":
         # FP16溢出（超过65500）
@@ -27,14 +40,38 @@ def generate_case(n, case_type, output_file):
         
     elif case_type == "mixed_sign":
         # 正负混合
-        values = [random.uniform(-1000.0, 1000.0) for _ in range(n)]
+        if n > 100000:
+            try:
+                import numpy as np
+                np.random.seed(42)
+                values = np.random.uniform(-1000.0, 1000.0, n).tolist()
+            except ImportError:
+                batch_size = 10000
+                values = []
+                for i in range(0, n, batch_size):
+                    batch = [random.uniform(-1000.0, 1000.0) for _ in range(min(batch_size, n - i))]
+                    values.extend(batch)
+        else:
+            values = [random.uniform(-1000.0, 1000.0) for _ in range(n)]
         
     elif case_type == "cancellation":
         # 大数抵消（正负数接近，容易抵消误差）
         base = random.uniform(10000.0, 50000.0)
-        values = [base + random.uniform(-100.0, 100.0) if i % 2 == 0 
-                 else -base + random.uniform(-100.0, 100.0) 
-                 for i in range(n)]
+        if n > 100000:
+            try:
+                import numpy as np
+                np.random.seed(42)
+                offsets = np.random.uniform(-100.0, 100.0, n).tolist()
+                values = [base + offsets[i] if i % 2 == 0 else -base + offsets[i] for i in range(n)]
+            except ImportError:
+                values = []
+                for i in range(n):
+                    offset = random.uniform(-100.0, 100.0)
+                    values.append(base + offset if i % 2 == 0 else -base + offset)
+        else:
+            values = [base + random.uniform(-100.0, 100.0) if i % 2 == 0 
+                     else -base + random.uniform(-100.0, 100.0) 
+                     for i in range(n)]
         
     elif case_type == "powers_of_2":
         # 2的幂次（精确表示）
@@ -135,14 +172,36 @@ def generate_case(n, case_type, output_file):
         
     elif case_type == "mixed_precision":
         # 混合精度范围
-        values = []
-        for i in range(n):
-            if i % 3 == 0:
-                values.append(random.uniform(1e-3, 1e-2))
-            elif i % 3 == 1:
-                values.append(random.uniform(1.0, 100.0))
-            else:
-                values.append(random.uniform(10000.0, 50000.0))
+        if n > 100000:
+            try:
+                import numpy as np
+                np.random.seed(42)
+                values = []
+                for i in range(n):
+                    if i % 3 == 0:
+                        values.append(random.uniform(1e-3, 1e-2))
+                    elif i % 3 == 1:
+                        values.append(random.uniform(1.0, 100.0))
+                    else:
+                        values.append(random.uniform(10000.0, 50000.0))
+            except ImportError:
+                values = []
+                for i in range(n):
+                    if i % 3 == 0:
+                        values.append(random.uniform(1e-3, 1e-2))
+                    elif i % 3 == 1:
+                        values.append(random.uniform(1.0, 100.0))
+                    else:
+                        values.append(random.uniform(10000.0, 50000.0))
+        else:
+            values = []
+            for i in range(n):
+                if i % 3 == 0:
+                    values.append(random.uniform(1e-3, 1e-2))
+                elif i % 3 == 1:
+                    values.append(random.uniform(1.0, 100.0))
+                else:
+                    values.append(random.uniform(10000.0, 50000.0))
                 
     elif case_type == "zero_mixed":
         # 包含零的混合
@@ -159,17 +218,39 @@ def generate_case(n, case_type, output_file):
         
     elif case_type == "very_large_n":
         # 非常大的N（性能测试）
-        values = [random.uniform(1.0, 1000.0) for _ in range(n)]
+        # 对于大N，使用更高效的生成方式
+        if n > 100000:
+            # 使用numpy加速（如果可用）或批量生成
+            try:
+                import numpy as np
+                np.random.seed(42)
+                values = np.random.uniform(1.0, 1000.0, n).tolist()
+            except ImportError:
+                # 批量生成以提高效率
+                batch_size = 10000
+                values = []
+                for i in range(0, n, batch_size):
+                    batch = [random.uniform(1.0, 1000.0) for _ in range(min(batch_size, n - i))]
+                    values.extend(batch)
+        else:
+            values = [random.uniform(1.0, 1000.0) for _ in range(n)]
         
     else:
         # 默认：随机
         values = [random.uniform(-10000.0, 10000.0) for _ in range(n)]
     
-    # 写入文件
+    # 写入文件（优化大文件写入）
     with open(output_file, 'w') as f:
         f.write(f"{n}")
-        for v in values:
-            f.write(f" {v:.15e}")
+        if n > 100000:
+            # 对于大N，批量写入以提高效率
+            batch_size = 10000
+            for i in range(0, len(values), batch_size):
+                batch = values[i:i+batch_size]
+                f.write(" " + " ".join(f"{v:.15e}" for v in batch))
+        else:
+            for v in values:
+                f.write(f" {v:.15e}")
         f.write("\n")
     
     print(f"Generated: {output_file} (N={n}, type={case_type})")
@@ -259,6 +340,39 @@ def main():
         (85, "cancellation", "73.txt"),
         (120, "mixed_sign", "74.txt"),
         (180, "fp16_safe_large", "75.txt"),
+        
+        # 76-85: 中等规模N（1000-10000）- 精选代表性用例
+        (3000, "very_large_n", "76.txt"),
+        (10000, "very_large_n", "77.txt"),
+        (5000, "fp16_safe_large", "78.txt"),
+        (5000, "mixed_sign", "79.txt"),
+        (5000, "cancellation", "80.txt"),
+        (10000, "mixed_precision", "81.txt"),
+        
+        # 86-95: 大规模N（10000-100000）- 精选代表性用例
+        (50000, "very_large_n", "82.txt"),
+        (100000, "very_large_n", "83.txt"),
+        (50000, "fp16_safe_large", "84.txt"),
+        (100000, "fp16_safe_large", "85.txt"),
+        (50000, "mixed_sign", "86.txt"),
+        (100000, "mixed_sign", "87.txt"),
+        (50000, "cancellation", "88.txt"),
+        (100000, "cancellation", "89.txt"),
+        (50000, "mixed_precision", "90.txt"),
+        (100000, "mixed_precision", "91.txt"),
+        
+        # 96-100: 超大规模N（100000-1000000）- 精选代表性用例
+        (500000, "very_large_n", "92.txt"),
+        (1000000, "very_large_n", "93.txt"),
+        (500000, "fp16_safe_large", "94.txt"),
+        (1000000, "fp16_safe_large", "95.txt"),
+        (500000, "mixed_sign", "96.txt"),
+        
+        # 97-100: 特殊边界值N（2的幂次）- 精选
+        (1024, "fp16_safe_large", "97.txt"),
+        (16384, "fp16_safe_large", "98.txt"),
+        (65536, "fp16_safe_large", "99.txt"),
+        (524288, "fp16_safe_large", "100.txt"),
     ]
     
     for n, case_type, filename in test_cases:
@@ -266,6 +380,7 @@ def main():
         generate_case(n, case_type, output_path)
     
     print(f"\nGenerated {len(test_cases)} test cases in {cases_dir}/")
+    print(f"N range: 5 to {max(n for n, _, _ in test_cases)}")
 
 if __name__ == "__main__":
     main()

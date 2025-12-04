@@ -23,8 +23,9 @@ import sys
 
 B1 = 16
 B2 = 16
-FP16_MAX = 65000.0
-FP16_MIN = 1e-4
+N_THRESHOLD = 256  # 精细搜索最优值：256（得分3337.03，相比160提升82分）
+FP16_MAX = 60000.0  # 网格搜索最优值：60000（更保守，避免精度损失）
+FP16_MIN = 1e-5  # 网格搜索最优值：1e-5（更宽松，允许更多FP16机会）
 
 def is_fp16_safe(chunk_values):
     """检查块是否安全使用FP16"""
@@ -146,7 +147,8 @@ def solve():
     # 【关键策略】小N直接用d，保证精度
     # 原因：即使数据在FP16范围内，小N用h也会导致精度损失（A=0.6-0.7），得分只有12-27
     # 用d虽然成本高（C=4.0），但能保证A=0.1，得分47.14，优于用h
-    if N <= 64:
+    # 网格搜索最优值：N_THRESHOLD=160（得分3254.93，相比64提升266分）
+    if N <= N_THRESHOLD:
         result = "{d:" + ",".join(str(i) for i in range(1, N + 1)) + "}"
         with open(output_path, 'w') as f: f.write(result + '\n')
         return
