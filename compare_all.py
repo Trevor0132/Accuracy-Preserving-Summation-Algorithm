@@ -164,6 +164,9 @@ def main():
         (os.path.splitext(f)[0], f)
         for f in sorted(os.listdir('.'))
         if f.startswith("solution") and f.endswith('.py') and f != os.path.basename(__file__)
+
+        # only test solution.py
+        # ("solution", "solution.py"),
     ]
     
     case_files = sorted([f for f in os.listdir(cases_dir) if f.endswith('.txt')])
