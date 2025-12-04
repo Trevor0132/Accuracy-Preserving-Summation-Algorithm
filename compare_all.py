@@ -7,6 +7,7 @@ import os
 import re
 import math
 import struct
+from datetime import datetime
 
 
 # 精度权重
@@ -167,95 +168,111 @@ def main():
     
     case_files = sorted([f for f in os.listdir(cases_dir) if f.endswith('.txt')])
     
-    # 打印表头
-    print("\n" + "="*100)
-    print("各版本解决方案评估结果对比")
-    print("="*100)
+    # 创建输出文件
+    output_file = f"comparison_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+    file_handle = open(output_file, 'w', encoding='utf-8')
     
-    # 按测试用例分组显示
-    for case_file in case_files:
-        input_path = os.path.join(cases_dir, case_file)
+    try:
+        def output(text):
+            """同时输出到控制台和文件"""
+            print(text)
+            file_handle.write(text + '\n')
+            file_handle.flush()
         
-        with open(input_path, 'r') as f:
-            data = f.read().split()
-        n = int(data[0])
+        # 打印表头
+        output("\n" + "="*100)
+        output("各版本解决方案评估结果对比")
+        output(f"生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        output("="*100)
         
-        print(f"\n{'─'*100}")
-        print(f"测试用例: {case_file} (N={n})")
-        print(f"{'─'*100}")
-        print(f"{'版本':<15} {'操作成本W':>10} {'单位成本C':>12} {'相对误差':>15} {'精度A':>8} {'得分D/A':>12}")
-        print(f"{'─'*100}")
+        # 按测试用例分组显示
+        for case_file in case_files:
+            input_path = os.path.join(cases_dir, case_file)
+            
+            with open(input_path, 'r') as f:
+                data = f.read().split()
+            n = int(data[0])
+            
+            output(f"\n{'─'*100}")
+            output(f"测试用例: {case_file} (N={n})")
+            output(f"{'─'*100}")
+            output(f"{'版本':<15} {'操作成本W':>10} {'单位成本C':>12} {'相对误差':>15} {'精度A':>8} {'得分D/A':>12}")
+            output(f"{'─'*100}")
+            
+            results = []
+            for name, solution in solutions:
+                if not os.path.exists(solution):
+                    continue
+                
+                output_path = f"temp_output_{case_file}"
+                
+                if run_solution(solution, input_path, output_path):
+                    try:
+                        result = evaluate_solution(input_path, output_path)
+                        results.append((name, result))
+                        
+                        err_str = f"{result['relative_error']:.2e}" if result['relative_error'] > 0 else "0"
+                        output(f"{name:<15} {result['W']:>10} {result['C']:>12.4f} {err_str:>15} {result['A']:>8.4f} {result['score']:>12.4f}")
+                    except Exception as e:
+                        output(f"{name:<15} 评估失败: {e}")
+                else:
+                    output(f"{name:<15} 运行失败")
+                
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+            
+            # 找出最佳版本
+            if results:
+                best = max(results, key=lambda x: x[1]['score'])
+                output(f"{'─'*100}")
+                output(f"  🏆 最佳版本: {best[0]} (得分: {best[1]['score']:.4f})")
         
-        results = []
-        for name, solution in solutions:
-            if not os.path.exists(solution):
-                continue
-            
-            output_path = f"temp_output_{case_file}"
-            
-            if run_solution(solution, input_path, output_path):
-                try:
-                    result = evaluate_solution(input_path, output_path)
-                    results.append((name, result))
-                    
-                    err_str = f"{result['relative_error']:.2e}" if result['relative_error'] > 0 else "0"
-                    print(f"{name:<15} {result['W']:>10} {result['C']:>12.4f} {err_str:>15} {result['A']:>8.4f} {result['score']:>12.4f}")
-                except Exception as e:
-                    print(f"{name:<15} 评估失败: {e}")
-            else:
-                print(f"{name:<15} 运行失败")
-            
-            if os.path.exists(output_path):
-                os.remove(output_path)
+        # 总体统计
+        output("\n" + "="*100)
+        output("总体评估汇总")
+        output("="*100)
         
-        # 找出最佳版本
-        if results:
-            best = max(results, key=lambda x: x[1]['score'])
-            print(f"{'─'*100}")
-            print(f"  🏆 最佳版本: {best[0]} (得分: {best[1]['score']:.4f})")
-    
-    # 总体统计
-    print("\n" + "="*100)
-    print("总体评估汇总")
-    print("="*100)
-    
-    total_scores = {name: 0 for name, _ in solutions}
-    win_counts = {name: 0 for name, _ in solutions}
-    
-    for case_file in case_files:
-        input_path = os.path.join(cases_dir, case_file)
+        total_scores = {name: 0 for name, _ in solutions}
+        win_counts = {name: 0 for name, _ in solutions}
         
-        results = []
-        for name, solution in solutions:
-            if not os.path.exists(solution):
-                continue
+        for case_file in case_files:
+            input_path = os.path.join(cases_dir, case_file)
             
-            output_path = f"temp_output_{case_file}"
+            results = []
+            for name, solution in solutions:
+                if not os.path.exists(solution):
+                    continue
+                
+                output_path = f"temp_output_{case_file}"
+                
+                if run_solution(solution, input_path, output_path):
+                    try:
+                        result = evaluate_solution(input_path, output_path)
+                        results.append((name, result))
+                        total_scores[name] += result['score']
+                    except:
+                        pass
+                
+                if os.path.exists(output_path):
+                    os.remove(output_path)
             
-            if run_solution(solution, input_path, output_path):
-                try:
-                    result = evaluate_solution(input_path, output_path)
-                    results.append((name, result))
-                    total_scores[name] += result['score']
-                except:
-                    pass
-            
-            if os.path.exists(output_path):
-                os.remove(output_path)
+            if results:
+                best = max(results, key=lambda x: x[1]['score'])
+                win_counts[best[0]] += 1
         
-        if results:
-            best = max(results, key=lambda x: x[1]['score'])
-            win_counts[best[0]] += 1
-    
-    print(f"\n{'版本':<15} {'总分':>15} {'获胜次数':>10}")
-    print(f"{'─'*45}")
-    
-    sorted_versions = sorted(total_scores.items(), key=lambda x: x[1], reverse=True)
-    for name, score in sorted_versions:
-        if score > 0:
-            print(f"{name:<15} {score:>15.4f} {win_counts[name]:>10}")
-    
-    print("\n" + "="*100)
+        output(f"\n{'版本':<15} {'总分':>15} {'获胜次数':>10}")
+        output(f"{'─'*45}")
+        
+        sorted_versions = sorted(total_scores.items(), key=lambda x: x[1], reverse=True)
+        for name, score in sorted_versions:
+            if score > 0:
+                output(f"{name:<15} {score:>15.4f} {win_counts[name]:>10}")
+        
+        output("\n" + "="*100)
+        output(f"\n结果已保存到: {output_file}")
+    finally:
+        # 确保文件被关闭
+        file_handle.close()
 
 
 if __name__ == "__main__":
