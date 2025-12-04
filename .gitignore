@@ -1,0 +1,47 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Logs and outputs
+*.log
+train/
+val/
+*.pth
+*.csv
+*.png
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Editor directories
+.idea/
+.vscode/
+
+# Misc
+*.swp
+*.bak
+*.tmp
+*.temp
+
+# Data files (if large)
+datasetafd/
+
+
+*.zip
+
+*.txt
