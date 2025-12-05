@@ -106,6 +106,66 @@ class AlgorithmEvaluator:
             ops += self.count_operations(part)
         
         return ops
+    
+    def extract_numbers(self, expr):
+        """从左到右提取算法中出现的所有数字（忽略花括号）"""
+        numbers = []
+        expr = expr.strip()
+        
+        # 递归提取数字
+        if re.match(r'^\d+$', expr):
+            # 如果是单个数字，直接返回
+            numbers.append(int(expr))
+        else:
+            # 如果是算法表达式，提取其中的数字
+            match = re.match(r'\{([hsd]):(.+)\}$', expr)
+            if match:
+                content = match.group(2)
+                parts = self._split_parts(content)
+                for part in parts:
+                    # 递归提取每个部分中的数字
+                    numbers.extend(self.extract_numbers(part))
+        
+        return numbers
+
+
+def calculate_penalty(algorithm):
+    """
+    计算内存读取惩罚P
+    根据赛题要求：
+    1. 从左到右列出算法中出现的所有数字（忽略花括号）
+    2. 将这些数字分成连续的16个元素的块
+    3. 每个块的第一个元素i启动内存读取
+    4. 对于块中的其他元素j，如果|j-i|>15，则产生惩罚
+    5. 惩罚是递增的：第x个惩罚是x/20000，x是全局计数器
+    """
+    evaluator = AlgorithmEvaluator([])  # 只需要提取数字，不需要values
+    numbers = evaluator.extract_numbers(algorithm)
+    
+    if not numbers:
+        return 0.0
+    
+    # 将数字分成16个元素的块
+    penalty_counter = 0  # 全局惩罚计数器
+    total_penalty = 0.0
+    
+    for block_start in range(0, len(numbers), 16):
+        block = numbers[block_start:block_start + 16]
+        if not block:
+            break
+        
+        # 第一个元素i启动内存读取
+        i = block[0]
+        
+        # 检查块中的其他元素
+        for j in block[1:]:
+            if abs(j - i) > 15:
+                # 产生惩罚
+                penalty_counter += 1
+                penalty = penalty_counter / 20000.0
+                total_penalty += penalty
+    
+    return total_penalty
 
 
 def evaluate_solution(input_path, output_path):
@@ -134,7 +194,7 @@ def evaluate_solution(input_path, output_path):
         A = max(0.1, 1.0 + 0.1 * math.log10(relative_error + 1e-20))
     
     W = evaluator.count_operations(algorithm)
-    P = 0  # 简化处理
+    P = calculate_penalty(algorithm)  # 严格计算惩罚
     
     C = (W + P) / (n - 1) if n > 1 else 0
     D = 10.0 / math.sqrt(C + 0.5)
@@ -145,6 +205,7 @@ def evaluate_solution(input_path, output_path):
         'relative_error': relative_error,
         'A': A,
         'W': W,
+        'P': P,
         'C': C,
         'D': D,
         'score': score
@@ -161,12 +222,14 @@ def main():
     cases_dir = "cases"
     # 只选择带solution前缀的.py文件
     solutions = [
-        (os.path.splitext(f)[0], f)
-        for f in sorted(os.listdir('.'))
-        if f.startswith("solution") and f.endswith('.py') and f != os.path.basename(__file__)
+        # (os.path.splitext(f)[0], f)
+        # for f in sorted(os.listdir('.'))
+        # if f.startswith("solution") and f.endswith('.py') and f != os.path.basename(__file__)
 
         # only test solution.py
-        # ("solution", "solution.py"),
+        ("solution", "solution.py"),
+        ("solution_example", "solution_example.py"),
+        ("solution_all_f16", "solution_all_f16.py"),
     ]
     
     case_files = sorted([f for f in os.listdir(cases_dir) if f.endswith('.txt')])
@@ -204,7 +267,7 @@ def main():
             output(f"\n{'─'*100}")
             output(f"测试用例: {case_file} (N={n})")
             output(f"{'─'*100}")
-            output(f"{'版本':<15} {'操作成本W':>10} {'单位成本C':>12} {'相对误差':>15} {'精度A':>8} {'得分D/A':>12}")
+            output(f"{'版本':<15} {'操作成本W':>10} {'惩罚P':>10} {'单位成本C':>12} {'相对误差':>15} {'精度A':>8} {'得分D/A':>12}")
             output(f"{'─'*100}")
             
             results = []
@@ -226,7 +289,7 @@ def main():
                         total_scores[name] += result['score']
                         
                         err_str = f"{result['relative_error']:.2e}" if result['relative_error'] > 0 else "0"
-                        output(f"{name:<15} {result['W']:>10} {result['C']:>12.4f} {err_str:>15} {result['A']:>8.4f} {result['score']:>12.4f}")
+                        output(f"{name:<15} {result['W']:>10} {result['P']:>10.4f} {result['C']:>12.4f} {err_str:>15} {result['A']:>8.4f} {result['score']:>12.4f}")
                     except Exception as e:
                         output(f"{name:<15} 评估失败: {e}")
                 else:

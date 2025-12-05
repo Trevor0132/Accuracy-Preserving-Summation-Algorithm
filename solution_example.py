@@ -13,7 +13,7 @@ def main():
 
     n = int(data[0])
     indices = ','.join(str(i) for i in range(1, n + 1))
-    output = f"{{s:{indices}}}"
+    output = f"{{d:{indices}}}"
 
     # === 写入输出文件（UTF-8 无 BOM）===
     with open(output_path, 'w', encoding='utf-8', newline='') as f:
