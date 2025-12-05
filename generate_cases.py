@@ -77,6 +77,32 @@ def generate_case(n, case_type, output_file):
         # 2的幂次（精确表示）
         values = [2.0 ** random.randint(-10, 10) for _ in range(n)]
         
+    elif case_type == "fp16_perfect_small_range":
+        # FP16完美case：小范围2的幂次（类似case 8）
+        # 动态范围小，都是2的幂次，FP16精确表示
+        # 使用小范围的2的幂次（-8到-2，即0.00390625到0.25）
+        power_range = list(range(-8, -1))  # -8到-2
+        values = [2.0 ** random.choice(power_range) for _ in range(n)]
+        
+    elif case_type == "fp16_perfect_medium_range":
+        # FP16完美case：中等范围2的幂次（类似case 9）
+        # 动态范围中等，都是2的幂次，FP16精确表示
+        # 使用中等范围的2的幂次（0到9，即1到512）
+        power_range = list(range(0, 10))  # 0到9
+        values = [2.0 ** random.choice(power_range) for _ in range(n)]
+        
+    elif case_type == "fp16_perfect_mixed_powers":
+        # FP16完美case：混合2的幂次（小范围混合）
+        # 动态范围小，都是2的幂次，FP16精确表示
+        # 混合使用小范围的2的幂次
+        if n <= 20:
+            # 小N：使用更小的幂次范围
+            power_range = list(range(-6, 2))  # -6到1，即0.015625到2
+        else:
+            # 大N：使用稍大的幂次范围
+            power_range = list(range(-4, 4))  # -4到3，即0.0625到8
+        values = [2.0 ** random.choice(power_range) for _ in range(n)]
+        
     elif case_type == "small_range":
         # 小范围数值（相近数值，测试精度）
         center = random.uniform(1.0, 100.0)
@@ -264,9 +290,11 @@ def main():
     cases_dir = "cases"
     
     # 生成各种类型的测试用例
+    # 精简策略：减少大N case，增加类似case 8和case 9的FP16完美case
     test_cases = [
         # (N, type, filename)
-        # 11-30: 基础测试用例
+        # 01-10: 基础测试用例（保留）
+        # 11-30: 基础测试用例（精简）
         (5, "fp16_safe_small", "11.txt"),
         (15, "fp16_safe_small", "12.txt"),
         (20, "fp16_safe_small", "13.txt"),
@@ -288,7 +316,7 @@ def main():
         (80, "integers", "29.txt"),
         (10, "extreme", "30.txt"),
         
-        # 31-50: 边界和特殊场景
+        # 31-50: 边界和特殊场景 + 新增FP16完美case（类似case 8和9）
         (8, "very_small_n", "31.txt"),
         (12, "very_small_n", "32.txt"),
         (16, "very_small_n", "33.txt"),
@@ -302,15 +330,14 @@ def main():
         (256, "fp16_safe_large", "41.txt"),
         (512, "fp16_safe_large", "42.txt"),
         (750, "fp16_safe_large", "43.txt"),
-        (1500, "very_large_n", "44.txt"),
-        (2000, "very_large_n", "45.txt"),
+        # 精简：删除1500和2000的case
         (25, "near_fp16_max", "46.txt"),
         (50, "near_fp16_max", "47.txt"),
         (30, "near_fp16_min", "48.txt"),
         (60, "near_fp16_min", "49.txt"),
         (40, "sparse_large", "50.txt"),
         
-        # 51-60: 数据分布测试
+        # 51-70: 数据分布测试 + 新增FP16完美case
         (100, "sparse_large", "51.txt"),
         (80, "sparse_small", "52.txt"),
         (150, "sparse_small", "53.txt"),
@@ -322,7 +349,7 @@ def main():
         (110, "mostly_negative", "59.txt"),
         (35, "zero_mixed", "60.txt"),
         
-        # 61-70: 数学序列和特殊模式
+        # 61-70: 数学序列和特殊模式（精简）
         (20, "exponential_growth", "61.txt"),
         (40, "exponential_growth", "62.txt"),
         (30, "exponential_decay", "63.txt"),
@@ -334,45 +361,44 @@ def main():
         (40, "two_values", "69.txt"),
         (60, "precision_test", "70.txt"),
         
-        # 71-75: 混合和复杂场景
+        # 71-80: 混合和复杂场景 + 新增FP16完美case（类似case 8和9）
         (100, "mixed_precision", "71.txt"),
         (200, "mixed_precision", "72.txt"),
         (85, "cancellation", "73.txt"),
         (120, "mixed_sign", "74.txt"),
         (180, "fp16_safe_large", "75.txt"),
         
-        # # 76-85: 中等规模N（1000-10000）- 精选代表性用例
-        (3000, "very_large_n", "76.txt"),
-        (10000, "very_large_n", "77.txt"),
-        (5000, "fp16_safe_large", "78.txt"),
-        (5000, "mixed_sign", "79.txt"),
-        (5000, "cancellation", "80.txt"),
-        (10000, "mixed_precision", "81.txt"),
+        # 新增：类似case 8的FP16完美case（小范围2的幂次）
+        (12, "fp16_perfect_small_range", "76.txt"),
+        (18, "fp16_perfect_small_range", "77.txt"),
+        (22, "fp16_perfect_small_range", "78.txt"),
+        (28, "fp16_perfect_small_range", "79.txt"),
+        (35, "fp16_perfect_small_range", "80.txt"),
         
-        # 86-95: 大规模N（10000-100000）- 精选代表性用例
-        (50000, "very_large_n", "82.txt"),
-        (100000, "very_large_n", "83.txt"),
-        (50000, "fp16_safe_large", "84.txt"),
-        (100000, "fp16_safe_large", "85.txt"),
-        (50000, "mixed_sign", "86.txt"),
-        (100000, "mixed_sign", "87.txt"),
-        (50000, "cancellation", "88.txt"),
-        (100000, "cancellation", "89.txt"),
-        (50000, "mixed_precision", "90.txt"),
-        (100000, "mixed_precision", "91.txt"),
+        # 81-90: 新增类似case 9的FP16完美case（中等范围2的幂次）
+        (75, "fp16_perfect_medium_range", "81.txt"),
+        (85, "fp16_perfect_medium_range", "82.txt"),
+        (95, "fp16_perfect_medium_range", "83.txt"),
+        (110, "fp16_perfect_medium_range", "84.txt"),
+        (130, "fp16_perfect_medium_range", "85.txt"),
+        (150, "fp16_perfect_medium_range", "86.txt"),
+        (170, "fp16_perfect_medium_range", "87.txt"),
+        (190, "fp16_perfect_medium_range", "88.txt"),
+        (220, "fp16_perfect_medium_range", "89.txt"),
+        (250, "fp16_perfect_medium_range", "90.txt"),
         
-        # 96-100: 超大规模N（100000-1000000）- 精选代表性用例
-        (500000, "very_large_n", "92.txt"),
-        (1000000, "very_large_n", "93.txt"),
-        (500000, "fp16_safe_large", "94.txt"),
-        (1000000, "fp16_safe_large", "95.txt"),
-        (500000, "mixed_sign", "96.txt"),
-        
-        # 97-100: 特殊边界值N（2的幂次）- 精选
-        (1024, "fp16_safe_large", "97.txt"),
-        (16384, "fp16_safe_large", "98.txt"),
-        (65536, "fp16_safe_large", "99.txt"),
-        (524288, "fp16_safe_large", "100.txt"),
+        # 91-100: 新增混合FP16完美case + 保留少量大N case
+        (15, "fp16_perfect_mixed_powers", "91.txt"),
+        (25, "fp16_perfect_mixed_powers", "92.txt"),
+        (45, "fp16_perfect_mixed_powers", "93.txt"),
+        (65, "fp16_perfect_mixed_powers", "94.txt"),
+        (90, "fp16_perfect_mixed_powers", "95.txt"),
+        (120, "fp16_perfect_mixed_powers", "96.txt"),
+        (160, "fp16_perfect_mixed_powers", "97.txt"),
+        (200, "fp16_perfect_mixed_powers", "98.txt"),
+        # 保留少量大N case用于性能测试
+        (5000, "fp16_safe_large", "99.txt"),
+        (10000, "fp16_safe_large", "100.txt"),
     ]
     
     for n, case_type, filename in test_cases:

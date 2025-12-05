@@ -179,13 +179,23 @@ def check_global_fp16_safe(values):
         elif abs(v) == abs(int(v)):
             simple_count += 1  # 整数
         else:
-            # 检查是否是2的幂次（1/2^n形式）
+            # 检查是否是2的幂次（包括正负幂次）
+            # 对于小数（如0.0625=2^-4），需要乘以2的幂次变成整数
+            # 对于大于1的数（如8=2^3），已经是整数，但也要检查是否是2的幂次
             is_simple = False
-            for power in range(1, 30):  # 检查2^1到2^30
+            # 检查正幂次（2^1到2^30）：v * 2^power 是否为整数
+            for power in range(1, 31):
                 test_val = v * (2 ** power)
                 if abs(test_val - round(test_val)) < 1e-10:
                     is_simple = True
                     break
+            # 如果还没找到，检查负幂次（2^-1到2^-30）：v / 2^power 是否为整数
+            if not is_simple:
+                for power in range(1, 31):
+                    test_val = v / (2 ** power)
+                    if abs(test_val - round(test_val)) < 1e-10:
+                        is_simple = True
+                        break
             if is_simple:
                 simple_count += 1
     
@@ -210,6 +220,60 @@ def check_global_fp16_safe(values):
         # 08.txt: 4.0 → 完美精度（A=0.1，Score=81.65）
         # FP16有效位数约3.3位十进制，所以10^3是合理阈值
         if dynamic_range > 1000.0:
+            return False
+    
+    # 【关键新增】指标4：分层求和过程模拟检查（基于81-90.txt的分析）
+    # 关键发现：即使所有基本检查都通过，分层求和时仍可能累积误差
+    # 81-90.txt: 单值误差=0，简单比例=100%，动态范围=512，但FP16相对误差在1e-4级别
+    # 导致实际精度A达到0.58-0.66，得分只有12-14
+    # 解决方案：模拟实际的分层求和过程，如果相对误差>1e-5，拒绝使用FP16
+    fp64_sum = sum(v for _, v in values)
+    if abs(fp64_sum) > 0:
+        # 模拟分层求和过程（与实际算法一致）
+        # 1. 全局排序（按绝对值）
+        sorted_values = sorted(values, key=lambda x: abs(x[1]))
+        sorted_vals = [v for _, v in sorted_values]
+        
+        # 2. 第一层：构建叶子块
+        blocks = []
+        for i in range(0, len(sorted_vals), B1):
+            chunk = sorted_vals[i:min(i + B1, len(sorted_vals))]
+            # 块内排序（已经全局排序了，这里再排序一次）
+            chunk = sorted(chunk, key=lambda x: abs(x))
+            
+            # 块内求和（FP16）
+            block_sum = 0.0
+            for v in chunk:
+                fp16_v = float_to_fp16(v)
+                block_sum = float_to_fp16(block_sum + fp16_v)
+            blocks.append(block_sum)
+        
+        # 3. 中间层：递归合并块
+        while len(blocks) > 1:
+            # 排序
+            blocks = sorted(blocks, key=lambda x: abs(x))
+            
+            # 分组
+            new_blocks = []
+            for i in range(0, len(blocks), B2):
+                chunk = blocks[i:min(i + B2, len(blocks))]
+                # 块间求和（FP16）
+                chunk_sum = 0.0
+                for s in chunk:
+                    fp16_s = float_to_fp16(s)
+                    chunk_sum = float_to_fp16(chunk_sum + fp16_s)
+                new_blocks.append(chunk_sum)
+            blocks = new_blocks
+        
+        fp16_sum = blocks[0] if blocks else 0.0
+        
+        # 计算相对误差
+        fp16_rel_error = abs(fp64_sum - fp16_sum) / abs(fp64_sum)
+        
+        # 阈值：如果相对误差 > 1e-5，拒绝使用FP16
+        # 81-90.txt的FP16相对误差在1e-4级别，导致精度A=0.58-0.66
+        # 使用1e-5作为阈值，确保精度A接近0.1
+        if fp16_rel_error > 1e-5:
             return False
     
     return True
@@ -400,8 +464,12 @@ def solve():
         return
     
     # 大N且数据安全，使用FP16分层策略（尝试突破81.64）
+    # 关键优化：全局排序提升精度（类似solution_all_f16）
+    # 按绝对值全局排序，相近数值先相加，减少舍入误差
+    sorted_values = sorted(values, key=lambda x: abs(x[1]))
+    
     # 严格检查块内求和过程，避免INF和精度损失
-    blocks = build_leaf_blocks(values, B1)
+    blocks = build_leaf_blocks(sorted_values, B1)
     result = reduce_level(blocks, use_fp16_globally, B2)
     
     with open(output_path, 'w', encoding='utf-8', newline='') as f:
