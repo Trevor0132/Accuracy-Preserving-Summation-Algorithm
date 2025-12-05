@@ -232,7 +232,9 @@ def main():
         ("solution_all_f16", "solution_all_f16.py"),
     ]
     
-    case_files = sorted([f for f in os.listdir(cases_dir) if f.endswith('.txt')])
+    # 只选择真正的测试用例文件，排除输出文件（如*_check.txt）
+    case_files = sorted([f for f in os.listdir(cases_dir) 
+                        if f.endswith('.txt') and not f.endswith('_check.txt')])
     
     # 创建输出文件
     output_file = f"comparison_results_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
