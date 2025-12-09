@@ -169,7 +169,15 @@ def calculate_penalty(algorithm):
 
 
 def evaluate_solution(input_path, output_path):
-    """评估解决方案"""
+    """
+    评估解决方案 - 严格按照赛题PDF中的公式
+    
+    赛题公式：
+    A = (max(|Sc-Se|/max(|Se|, 10^-200), 10^-20))^0.05
+    C = (W + P) / (N - 1)
+    D = 10.0 / sqrt(C + 0.5)
+    Score = D / A
+    """
     with open(input_path, 'r') as f:
         data = f.read().split()
     
@@ -183,15 +191,33 @@ def evaluate_solution(input_path, output_path):
     result = evaluator.evaluate_expr(algorithm)
     exact = sum(values[1:])
     
+    # 计算 |Sc-Se|
+    abs_error = abs(result - exact)
+    
+    # 计算 normalized_error = |Sc-Se|/max(|Se|, 10^-200)
+    # 根据赛题规则：如果 |Se| >= 10^-200，分母是 |Se|；否则分母是 10^-200
+    if abs(exact) >= 1e-200:
+        normalized_error = abs_error / abs(exact)  # 相对误差
+    else:
+        if abs(exact) > 0:
+            # |Se| < 10^-200，分母使用 10^-200
+            normalized_error = abs_error / 1e-200
+        else:
+            # 精确值为0的情况
+            normalized_error = abs(result) / 1e-200
+    
+    # 取 max(..., 10^-20)
+    normalized_error = max(normalized_error, 1e-20)
+    
+    # 计算 A = (normalized_error)^0.05
+    A = normalized_error ** 0.05
+    A = max(0.1, A)  # 最小值是0.1（当完全精确时，A = (10^-20)^0.05 = 0.1）
+    
+    # 计算相对误差（用于显示和调试）
     if exact != 0:
-        relative_error = abs(result - exact) / abs(exact)
+        relative_error = abs_error / abs(exact)
     else:
         relative_error = abs(result)
-    
-    if relative_error < 1e-15:
-        A = 0.1
-    else:
-        A = max(0.1, 1.0 + 0.1 * math.log10(relative_error + 1e-20))
     
     W = evaluator.count_operations(algorithm)
     P = calculate_penalty(algorithm)  # 严格计算惩罚
@@ -227,9 +253,13 @@ def main():
         # if f.startswith("solution") and f.endswith('.py') and f != os.path.basename(__file__)
 
         # only test solution.py
+        ("solution_greedy", "solution_greedy.py"),
+        ("solution_public", "solution_public.py"),
         ("solution", "solution.py"),
-        ("solution_example", "solution_example.py"),
-        ("solution_all_f16", "solution_all_f16.py"),
+        # ("solution_example", "solution_example.py"),
+        # ("solution_all_f16", "solution_all_f16.py"),
+        ("solution-1207", "solution-1207.py"),
+        # ("solution_improved", "solution_improved.py"),
     ]
     
     # 只选择真正的测试用例文件，排除输出文件（如*_check.txt）

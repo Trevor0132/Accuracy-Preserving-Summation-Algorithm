@@ -241,7 +241,33 @@ def generate_case(n, case_type, output_file):
     elif case_type == "very_small_n":
         # 非常小的N（边界测试）
         values = [random.uniform(1.0, 100.0) for _ in range(n)]
-        
+    
+    elif case_type == "poor_fp16_large_range":
+        # 数据特征较差：大动态范围（>1000），导致FP16精度损失
+        # 生成大动态范围的数值，导致FP16无法使用
+        values = [10.0 ** random.uniform(-3, 4) for _ in range(n)]  # 10^-3 到 10^4
+    
+    elif case_type == "poor_fp16_non_simple":
+        # 数据特征较差：非简单数值（非整数、非2的幂次），单值转换误差大
+        # 生成随机小数，导致单值转换误差 > 1e-5
+        values = [random.uniform(1.0, 1000.0) + random.uniform(0.0001, 0.9999) for _ in range(n)]
+    
+    elif case_type == "poor_fp16_low_simple_ratio":
+        # 数据特征较差：简单数值比例低（<50%）
+        # 大部分是非简单数值
+        values = []
+        for i in range(n):
+            if i % 5 == 0:  # 只有20%是简单数值
+                values.append(float(random.randint(1, 100)))
+            else:
+                values.append(random.uniform(1.0, 1000.0) + random.uniform(0.0001, 0.9999))
+    
+    elif case_type == "precision_loss_high_error":
+        # 精度损失：即使使用FP64，也会因为计算顺序导致精度损失
+        # 生成会导致累积误差的数值
+        base = random.uniform(1000.0, 10000.0)
+        values = [base + random.uniform(-0.1, 0.1) for _ in range(n)]
+    
     elif case_type == "very_large_n":
         # 非常大的N（性能测试）
         # 对于大N，使用更高效的生成方式
@@ -289,116 +315,92 @@ def main():
     
     cases_dir = "cases"
     
-    # 生成各种类型的测试用例
-    # 精简策略：减少大N case，增加类似case 8和case 9的FP16完美case
+    # 生成系统测试类似的case（case 11-76，共66个case）
+    # 策略：数据特征较差，FP16使用率低，小N比例高
     test_cases = [
         # (N, type, filename)
-        # 01-10: 基础测试用例（保留）
-        # 11-30: 基础测试用例（精简）
-        (5, "fp16_safe_small", "11.txt"),
-        (15, "fp16_safe_small", "12.txt"),
-        (20, "fp16_safe_small", "13.txt"),
-        (50, "fp16_safe_large", "14.txt"),
-        (200, "fp16_safe_large", "15.txt"),
-        (500, "fp16_safe_large", "16.txt"),
-        (1000, "fp16_safe_large", "17.txt"),
-        (10, "fp16_overflow", "18.txt"),
-        (50, "fp16_overflow", "19.txt"),
-        (20, "fp16_underflow", "20.txt"),
-        (30, "mixed_sign", "21.txt"),
-        (100, "mixed_sign", "22.txt"),
-        (50, "cancellation", "23.txt"),
-        (100, "cancellation", "24.txt"),
-        (25, "powers_of_2", "25.txt"),
-        (40, "small_range", "26.txt"),
-        (60, "large_range", "27.txt"),
-        (35, "integers", "28.txt"),
-        (80, "integers", "29.txt"),
-        (10, "extreme", "30.txt"),
+        # 01-10: 使用官方提供的测试case，不生成
         
-        # 31-50: 边界和特殊场景 + 新增FP16完美case（类似case 8和9）
-        (8, "very_small_n", "31.txt"),
-        (12, "very_small_n", "32.txt"),
-        (16, "very_small_n", "33.txt"),
-        (24, "very_small_n", "34.txt"),
-        (32, "very_small_n", "35.txt"),
-        (48, "very_small_n", "36.txt"),
-        (64, "very_small_n", "37.txt"),
-        (65, "fp16_safe_large", "38.txt"),
-        (66, "fp16_safe_large", "39.txt"),
-        (128, "fp16_safe_large", "40.txt"),
-        (256, "fp16_safe_large", "41.txt"),
-        (512, "fp16_safe_large", "42.txt"),
-        (750, "fp16_safe_large", "43.txt"),
-        # 精简：删除1500和2000的case
-        (25, "near_fp16_max", "46.txt"),
-        (50, "near_fp16_max", "47.txt"),
-        (30, "near_fp16_min", "48.txt"),
-        (60, "near_fp16_min", "49.txt"),
-        (40, "sparse_large", "50.txt"),
+        # 11-20: 小N case（N < 10），约30%比例，模拟系统测试
+        (2, "poor_fp16_non_simple", "11.txt"),
+        (3, "poor_fp16_large_range", "12.txt"),
+        (4, "poor_fp16_low_simple_ratio", "13.txt"),
+        (5, "poor_fp16_non_simple", "14.txt"),
+        (6, "poor_fp16_large_range", "15.txt"),
+        (7, "poor_fp16_low_simple_ratio", "16.txt"),
+        (8, "poor_fp16_non_simple", "17.txt"),
+        (9, "poor_fp16_large_range", "18.txt"),
+        (2, "precision_loss_high_error", "19.txt"),
+        (3, "poor_fp16_non_simple", "20.txt"),
         
-        # 51-70: 数据分布测试 + 新增FP16完美case
-        (100, "sparse_large", "51.txt"),
-        (80, "sparse_small", "52.txt"),
-        (150, "sparse_small", "53.txt"),
-        (45, "alternating", "54.txt"),
-        (90, "alternating", "55.txt"),
-        (70, "mostly_positive", "56.txt"),
-        (140, "mostly_positive", "57.txt"),
-        (55, "mostly_negative", "58.txt"),
-        (110, "mostly_negative", "59.txt"),
-        (35, "zero_mixed", "60.txt"),
+        # 21-30: 中等N case（10 <= N < 50），数据特征较差
+        (10, "poor_fp16_large_range", "21.txt"),
+        (12, "poor_fp16_low_simple_ratio", "22.txt"),
+        (15, "poor_fp16_non_simple", "23.txt"),
+        (18, "poor_fp16_large_range", "24.txt"),
+        (20, "poor_fp16_low_simple_ratio", "25.txt"),
+        (25, "poor_fp16_non_simple", "26.txt"),
+        (30, "poor_fp16_large_range", "27.txt"),
+        (35, "poor_fp16_low_simple_ratio", "28.txt"),
+        (40, "poor_fp16_non_simple", "29.txt"),
+        (45, "poor_fp16_large_range", "30.txt"),
         
-        # 61-70: 数学序列和特殊模式（精简）
-        (20, "exponential_growth", "61.txt"),
-        (40, "exponential_growth", "62.txt"),
-        (30, "exponential_decay", "63.txt"),
-        (50, "exponential_decay", "64.txt"),
-        (25, "harmonic", "65.txt"),
-        (50, "harmonic", "66.txt"),
-        (30, "fibonacci_like", "67.txt"),
-        (20, "constant", "68.txt"),
-        (40, "two_values", "69.txt"),
-        (60, "precision_test", "70.txt"),
+        # 31-40: 中等N case，混合特征
+        (50, "poor_fp16_low_simple_ratio", "31.txt"),
+        (55, "poor_fp16_non_simple", "32.txt"),
+        (60, "poor_fp16_large_range", "33.txt"),
+        (65, "poor_fp16_low_simple_ratio", "34.txt"),
+        (70, "poor_fp16_non_simple", "35.txt"),
+        (75, "poor_fp16_large_range", "36.txt"),
+        (80, "poor_fp16_low_simple_ratio", "37.txt"),
+        (85, "poor_fp16_non_simple", "38.txt"),
+        (90, "poor_fp16_large_range", "39.txt"),
+        (95, "poor_fp16_low_simple_ratio", "40.txt"),
         
-        # 71-80: 混合和复杂场景 + 新增FP16完美case（类似case 8和9）
-        (100, "mixed_precision", "71.txt"),
-        (200, "mixed_precision", "72.txt"),
-        (85, "cancellation", "73.txt"),
-        (120, "mixed_sign", "74.txt"),
-        (180, "fp16_safe_large", "75.txt"),
+        # 41-50: 大N case（N >= 100），数据特征较差
+        (100, "poor_fp16_large_range", "41.txt"),
+        (120, "poor_fp16_low_simple_ratio", "42.txt"),
+        (150, "poor_fp16_non_simple", "43.txt"),
+        (180, "poor_fp16_large_range", "44.txt"),
+        (200, "poor_fp16_low_simple_ratio", "45.txt"),
+        (250, "poor_fp16_non_simple", "46.txt"),
+        (300, "poor_fp16_large_range", "47.txt"),
+        (350, "poor_fp16_low_simple_ratio", "48.txt"),
+        (400, "poor_fp16_non_simple", "49.txt"),
+        (450, "poor_fp16_large_range", "50.txt"),
         
-        # 新增：类似case 8的FP16完美case（小范围2的幂次）
-        (12, "fp16_perfect_small_range", "76.txt"),
-        (18, "fp16_perfect_small_range", "77.txt"),
-        (22, "fp16_perfect_small_range", "78.txt"),
-        (28, "fp16_perfect_small_range", "79.txt"),
-        (35, "fp16_perfect_small_range", "80.txt"),
+        # 51-60: 大N case，精度损失场景
+        (500, "poor_fp16_low_simple_ratio", "51.txt"),
+        (600, "precision_loss_high_error", "52.txt"),
+        (700, "poor_fp16_non_simple", "53.txt"),
+        (800, "poor_fp16_large_range", "54.txt"),
+        (900, "poor_fp16_low_simple_ratio", "55.txt"),
+        (1000, "poor_fp16_non_simple", "56.txt"),
+        (1200, "poor_fp16_large_range", "57.txt"),
+        (1500, "poor_fp16_low_simple_ratio", "58.txt"),
+        (2000, "poor_fp16_non_simple", "59.txt"),
+        (2500, "poor_fp16_large_range", "60.txt"),
         
-        # 81-90: 新增类似case 9的FP16完美case（中等范围2的幂次）
-        (75, "fp16_perfect_medium_range", "81.txt"),
-        (85, "fp16_perfect_medium_range", "82.txt"),
-        (95, "fp16_perfect_medium_range", "83.txt"),
-        (110, "fp16_perfect_medium_range", "84.txt"),
-        (130, "fp16_perfect_medium_range", "85.txt"),
-        (150, "fp16_perfect_medium_range", "86.txt"),
-        (170, "fp16_perfect_medium_range", "87.txt"),
-        (190, "fp16_perfect_medium_range", "88.txt"),
-        (220, "fp16_perfect_medium_range", "89.txt"),
-        (250, "fp16_perfect_medium_range", "90.txt"),
+        # 61-70: 特殊场景（溢出、下溢、大数抵消等）
+        (10, "fp16_overflow", "61.txt"),
+        (20, "fp16_overflow", "62.txt"),
+        (15, "fp16_underflow", "63.txt"),
+        (25, "fp16_underflow", "64.txt"),
+        (30, "cancellation", "65.txt"),
+        (50, "cancellation", "66.txt"),
+        (100, "cancellation", "67.txt"),
+        (40, "mixed_sign", "68.txt"),
+        (80, "mixed_sign", "69.txt"),
+        (120, "mixed_sign", "70.txt"),
         
-        # 91-100: 新增混合FP16完美case + 保留少量大N case
-        (15, "fp16_perfect_mixed_powers", "91.txt"),
-        (25, "fp16_perfect_mixed_powers", "92.txt"),
-        (45, "fp16_perfect_mixed_powers", "93.txt"),
-        (65, "fp16_perfect_mixed_powers", "94.txt"),
-        (90, "fp16_perfect_mixed_powers", "95.txt"),
-        (120, "fp16_perfect_mixed_powers", "96.txt"),
-        (160, "fp16_perfect_mixed_powers", "97.txt"),
-        (200, "fp16_perfect_mixed_powers", "98.txt"),
-        # 保留少量大N case用于性能测试
-        (5000, "fp16_safe_large", "99.txt"),
-        (10000, "fp16_safe_large", "100.txt"),
+        # 71-76: 保留少量可能使用FP16的case（类似系统测试只有2个FP16 case）
+        # 但大部分仍然数据特征较差
+        (10, "fp16_perfect_small_range", "71.txt"),  # 唯一一个可能使用FP16的case
+        (100, "fp16_perfect_medium_range", "72.txt"),  # 另一个可能使用FP16的case
+        (20, "poor_fp16_non_simple", "73.txt"),
+        (30, "poor_fp16_large_range", "74.txt"),
+        (50, "poor_fp16_low_simple_ratio", "75.txt"),
+        (80, "poor_fp16_non_simple", "76.txt"),
     ]
     
     for n, case_type, filename in test_cases:
