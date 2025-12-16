@@ -1,5 +1,7 @@
 """
 综合评估脚本 - 比较所有版本的解决方案
+
+根据赛题规则：S_e 需要"as precisely as we can"计算，然后存储为 binary64
 """
 import subprocess
 import sys
@@ -8,6 +10,10 @@ import re
 import math
 import struct
 from datetime import datetime
+from decimal import Decimal, getcontext
+
+# 设置高精度计算（足够精确以避免舍入误差）
+getcontext().prec = 100
 
 
 # 精度权重
@@ -189,7 +195,15 @@ def evaluate_solution(input_path, output_path):
     
     evaluator = AlgorithmEvaluator(values)
     result = evaluator.evaluate_expr(algorithm)
-    exact = sum(values[1:])
+    
+    # 使用高精度计算 S_e（根据赛题："as precisely as we can"）
+    # 读取原始字符串数据，使用 Decimal 精确计算
+    with open(input_path, 'r') as f:
+        raw_data = f.read().split()
+    decimal_sum = Decimal(0)
+    for i in range(1, n + 1):
+        decimal_sum += Decimal(raw_data[i])
+    exact = float(decimal_sum)  # 转换为 binary64 存储
     
     # 计算 |Sc-Se|
     abs_error = abs(result - exact)
@@ -248,18 +262,15 @@ def main():
     cases_dir = "cases"
     # 只选择带solution前缀的.py文件
     solutions = [
-        # (os.path.splitext(f)[0], f)
-        # for f in sorted(os.listdir('.'))
-        # if f.startswith("solution") and f.endswith('.py') and f != os.path.basename(__file__)
-
-        # only test solution.py
-        ("solution_greedy", "solution_greedy.py"),
+        # 测试原始顺序方案
+        # ("solution_original", "solution_original_order.py"),
+        # ("solution_grouped_sa", "solution_grouped_sa.py"),
         ("solution_public", "solution_public.py"),
-        ("solution", "solution.py"),
-        # ("solution_example", "solution_example.py"),
-        # ("solution_all_f16", "solution_all_f16.py"),
-        ("solution-1207", "solution-1207.py"),
-        # ("solution_improved", "solution_improved.py"),
+        # ("solution_public_sorted", "solution_public_sorted.py"),
+        # ("solution_multi", "solution_multi_strategy.py"),
+        # ("solution_gpt", "solution_gpt.py"),
+        # ("solution_gemini", "solution_gemini.py"),
+        ("solution_top1", "solution_top1_predicted.py"),
     ]
     
     # 只选择真正的测试用例文件，排除输出文件（如*_check.txt）
@@ -334,7 +345,7 @@ def main():
             if results:
                 best = max(results, key=lambda x: x[1]['score'])
                 output(f"{'─'*100}")
-                output(f"  🏆 最佳版本: {best[0]} (得分: {best[1]['score']:.4f})")
+                output(f"  [BEST] 最佳版本: {best[0]} (得分: {best[1]['score']:.4f})")
                 win_counts[best[0]] += 1
         
         # 总体统计（使用已收集的数据，无需重复计算）

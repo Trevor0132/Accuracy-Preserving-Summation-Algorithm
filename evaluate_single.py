@@ -60,74 +60,21 @@ def main():
         print("-" * 80)
         print(f"  相对误差:     {format_number(result['relative_error'], 10)}")
         print(f"  精度得分 A:   {format_number(result['A'], 6)}")
-        print(f"  操作成本 W:   {result['W']}")
-        print(f"  内存惩罚 P:   {format_number(result['P'], 6)}")
-        print(f"  单位成本 C:   {format_number(result['C'], 6)}")
-        print(f"  数据得分 D:   {format_number(result['D'], 6)}")
-        print(f"  总分 Score:   {format_number(result['score'], 6)}")
         print("-" * 80)
         print()
         
-        # 详细分析
+        # 详细分析 - 只关注精度
         print("详细分析:")
         print("-" * 80)
         
         # 精度分析
-        if result['relative_error'] < 1e-15:
-            print(f"  ✓ 精度完美 (相对误差 < 1e-15)")
-            print(f"    A = 0.1 (最优)")
+        if result['A'] <= 0.1:
+            print(f"  ✓ 精度要求达标 (A ≤ 0.1)")
+            print(f"    相对误差: {format_number(result['relative_error'], 10)}")
         else:
-            print(f"  ⚠️  精度损失 (相对误差 = {format_number(result['relative_error'], 10)})")
-            print(f"    A = {format_number(result['A'], 6)}")
-            if result['A'] > 0.1:
-                print(f"    建议: 优化算法以减少误差")
-        
-        # 成本分析
-        print()
-        print(f"  操作成本 W = {result['W']}")
-        if result['P'] > 0:
-            print(f"  内存惩罚 P = {format_number(result['P'], 6)}")
-            print(f"    ⚠️  存在内存惩罚，建议优化内存访问模式")
-        else:
-            print(f"  内存惩罚 P = 0")
-            print(f"    ✓ 无内存惩罚")
-        
-        print(f"  单位成本 C = (W + P) / (N - 1) = {format_number(result['C'], 6)}")
-        
-        # 得分分析
-        print()
-        print(f"  数据得分 D = 10.0 / sqrt(C + 0.5) = {format_number(result['D'], 6)}")
-        print(f"  总分 Score = D / A = {format_number(result['score'], 6)}")
-        
-        # 理论分析
-        print()
-        print("理论参考:")
-        print("-" * 80)
-        if result['n'] <= 256:
-            print(f"  小N策略 (N ≤ 256):")
-            print(f"    理论上限: Score = 47.14 (全FP64, C=4.0, A=0.1)")
-        else:
-            print(f"  大N策略 (N > 256):")
-            print(f"    理论上限: Score = 81.65 (全FP16, C=1.0, A=0.1)")
-        
-        current_score = result['score']
-        if result['n'] <= 256:
-            theoretical_max = 47.14
-        else:
-            theoretical_max = 81.65
-        
-        efficiency = (current_score / theoretical_max) * 100 if theoretical_max > 0 else 0
-        print(f"  当前得分: {format_number(current_score, 6)}")
-        print(f"  理论效率: {format_number(efficiency, 2)}%")
-        
-        if efficiency >= 95:
-            print(f"    ✓ 接近理论上限，表现优秀！")
-        elif efficiency >= 80:
-            print(f"    ✓ 表现良好，仍有优化空间")
-        elif efficiency >= 60:
-            print(f"    ⚠️  表现一般，建议优化")
-        else:
-            print(f"    ⚠️  表现较差，需要大幅优化")
+            print(f"  ⚠️  精度要求未达标 (A = {format_number(result['A'], 6)} > 0.1)")
+            print(f"    相对误差: {format_number(result['relative_error'], 10)}")
+            print(f"    建议: 优化算法以减少误差")
         
         print("=" * 80)
         
@@ -141,4 +88,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

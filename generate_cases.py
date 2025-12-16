@@ -286,6 +286,118 @@ def generate_case(n, case_type, output_file):
                     values.extend(batch)
         else:
             values = [random.uniform(1.0, 1000.0) for _ in range(n)]
+    
+    elif case_type == "high_penalty_alternating":
+        # 高P case：交替访问远距离索引
+        # 通过将数据分成两部分，使得线段树左右子树索引范围差距大
+        # 例如：前半部分索引1-50，后半部分索引51-100，但访问顺序会跳跃
+        # 策略：生成两组数据，一组在开头，一组在中间，使得访问时跳跃大
+        values = []
+        mid = n // 2
+        # 前半部分：小值
+        for i in range(mid):
+            values.append(random.uniform(1.0, 100.0))
+        # 后半部分：大值（索引差距大）
+        for i in range(mid, n):
+            values.append(random.uniform(1000.0, 10000.0))
+    
+    elif case_type == "high_penalty_split":
+        # 高P case：数据分成两部分，索引范围差距大
+        # 前半部分索引1-n/2，后半部分索引n/2+1-n
+        # 在线段树中，如果左右子树分别覆盖这两部分，访问顺序会产生大跳跃
+        values = []
+        split = n // 3
+        # 第一部分：索引1到split
+        for i in range(split):
+            values.append(random.uniform(1.0, 100.0))
+        # 第二部分：索引split+1到n（与第一部分差距大）
+        for i in range(split, n):
+            values.append(random.uniform(100.0, 1000.0))
+    
+    elif case_type == "high_penalty_scattered":
+        # 高P case：数据分散，索引不连续
+        # 通过特定的数据分布，使得访问顺序产生大跳跃
+        # 策略：将数据分成多个块，块之间索引差距大
+        values = []
+        block_size = max(8, n // 8)  # 每个块的大小
+        num_blocks = (n + block_size - 1) // block_size
+        
+        for block_idx in range(num_blocks):
+            start = block_idx * block_size
+            end = min(start + block_size, n)
+            # 每个块使用不同的数值范围，使得访问时产生跳跃
+            base_value = (block_idx % 4) * 1000.0  # 不同块使用不同基础值
+            for i in range(start, end):
+                values.append(base_value + random.uniform(1.0, 100.0))
+    
+    elif case_type == "high_penalty_extreme_split":
+        # 高P case：极端分割，前半部分和后半部分索引差距极大
+        # 例如：前半部分索引1-10，后半部分索引11-100
+        # 在线段树中，如果左右子树分别覆盖这两部分，会产生极大的跳跃
+        values = []
+        split = n // 4  # 更小的前半部分
+        # 前半部分：小值
+        for i in range(split):
+            values.append(random.uniform(1.0, 50.0))
+        # 后半部分：大值（索引差距大）
+        for i in range(split, n):
+            values.append(random.uniform(5000.0, 10000.0))
+    
+    elif case_type == "high_penalty_reverse_order":
+        # 高P case：数据顺序与访问顺序相反
+        # 通过特定的数据分布，使得线段树的访问顺序产生大跳跃
+        # 策略：数据按某种模式排列，但线段树的访问顺序会相反
+        values = []
+        # 生成两组数据，一组在开头，一组在末尾
+        # 在线段树中，如果先访问一组，再访问另一组，会产生大跳跃
+        mid = n // 2
+        # 前半部分：索引1到mid
+        for i in range(mid):
+            values.append(random.uniform(1.0, 100.0))
+        # 后半部分：索引mid+1到n（与前半部分差距大）
+        for i in range(mid, n):
+            values.append(random.uniform(10000.0, 50000.0))
+    
+    elif case_type == "high_penalty_mixed_range":
+        # 高P case：混合范围，使得访问时产生大跳跃
+        # 策略：将数据分成多个范围，范围之间索引差距大
+        values = []
+        # 分成4个范围
+        range1_end = n // 4
+        range2_end = n // 2
+        range3_end = 3 * n // 4
+        
+        # 范围1：索引1到n/4
+        for i in range(range1_end):
+            values.append(random.uniform(1.0, 100.0))
+        # 范围2：索引n/4+1到n/2（与范围1差距大）
+        for i in range(range1_end, range2_end):
+            values.append(random.uniform(1000.0, 5000.0))
+        # 范围3：索引n/2+1到3n/4（与范围2差距大）
+        for i in range(range2_end, range3_end):
+            values.append(random.uniform(1.0, 100.0))
+        # 范围4：索引3n/4+1到n（与范围3差距大）
+        for i in range(range3_end, n):
+            values.append(random.uniform(5000.0, 10000.0))
+    
+    elif case_type == "high_penalty_large_gap":
+        # 高P case：大间隙，数据分成两部分，中间有大的索引间隙
+        # 策略：前半部分索引1到n/3，后半部分索引2n/3+1到n
+        # 中间部分（n/3+1到2n/3）用零填充，但实际N不变
+        # 注意：这里不能真正改变N，所以通过数值分布模拟
+        values = []
+        gap_start = n // 3
+        gap_end = 2 * n // 3
+        
+        # 第一部分：索引1到n/3
+        for i in range(gap_start):
+            values.append(random.uniform(1.0, 100.0))
+        # 中间部分：用很小的值（模拟间隙）
+        for i in range(gap_start, gap_end):
+            values.append(random.uniform(0.0001, 0.001))
+        # 第二部分：索引2n/3+1到n（与第一部分差距大）
+        for i in range(gap_end, n):
+            values.append(random.uniform(10000.0, 50000.0))
         
     else:
         # 默认：随机
@@ -369,38 +481,37 @@ def main():
         (400, "poor_fp16_non_simple", "49.txt"),
         (450, "poor_fp16_large_range", "50.txt"),
         
-        # 51-60: 大N case，精度损失场景
+        # 51-60: 大N case，精度损失场景和高P测试case
         (500, "poor_fp16_low_simple_ratio", "51.txt"),
         (600, "precision_loss_high_error", "52.txt"),
-        (700, "poor_fp16_non_simple", "53.txt"),
+        (700, "high_penalty_mixed_range", "53.txt"),  # 高P case：混合范围
         (800, "poor_fp16_large_range", "54.txt"),
-        (900, "poor_fp16_low_simple_ratio", "55.txt"),
+        (900, "high_penalty_extreme_split", "55.txt"),  # 高P case：极端分割
         (1000, "poor_fp16_non_simple", "56.txt"),
-        (1200, "poor_fp16_large_range", "57.txt"),
+        (1200, "high_penalty_scattered", "57.txt"),  # 高P case：分散数据
         (1500, "poor_fp16_low_simple_ratio", "58.txt"),
-        (2000, "poor_fp16_non_simple", "59.txt"),
+        (2000, "high_penalty_alternating", "59.txt"),  # 高P case：交替访问
         (2500, "poor_fp16_large_range", "60.txt"),
         
-        # 61-70: 特殊场景（溢出、下溢、大数抵消等）
+        # 61-70: 特殊场景（溢出、下溢、大数抵消等）和高P测试case
         (10, "fp16_overflow", "61.txt"),
-        (20, "fp16_overflow", "62.txt"),
+        (20, "high_penalty_scattered", "62.txt"),  # 高P case：分散数据
         (15, "fp16_underflow", "63.txt"),
-        (25, "fp16_underflow", "64.txt"),
+        (25, "high_penalty_reverse_order", "64.txt"),  # 高P case：反向顺序
         (30, "cancellation", "65.txt"),
-        (50, "cancellation", "66.txt"),
-        (100, "cancellation", "67.txt"),
-        (40, "mixed_sign", "68.txt"),
+        (50, "high_penalty_large_gap", "66.txt"),  # 高P case：大间隙
+        (10000, "cancellation", "67.txt"),
+        (10000, "high_penalty_alternating", "68.txt"),  # 高P case：交替访问
         (80, "mixed_sign", "69.txt"),
-        (120, "mixed_sign", "70.txt"),
+        (120, "high_penalty_split", "70.txt"),  # 高P case：数据分割
         
-        # 71-76: 保留少量可能使用FP16的case（类似系统测试只有2个FP16 case）
-        # 但大部分仍然数据特征较差
+        # 71-76: 混合case，包括高P测试case和少量可能使用FP16的case
         (10, "fp16_perfect_small_range", "71.txt"),  # 唯一一个可能使用FP16的case
         (100, "fp16_perfect_medium_range", "72.txt"),  # 另一个可能使用FP16的case
-        (20, "poor_fp16_non_simple", "73.txt"),
-        (30, "poor_fp16_large_range", "74.txt"),
-        (50, "poor_fp16_low_simple_ratio", "75.txt"),
-        (80, "poor_fp16_non_simple", "76.txt"),
+        (20, "high_penalty_alternating", "73.txt"),  # 高P case：交替访问
+        (30, "high_penalty_split", "74.txt"),  # 高P case：数据分割
+        (50, "high_penalty_extreme_split", "75.txt"),  # 高P case：极端分割
+        (80, "high_penalty_mixed_range", "76.txt"),  # 高P case：混合范围
     ]
     
     for n, case_type, filename in test_cases:

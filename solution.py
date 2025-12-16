@@ -1,30 +1,32 @@
 """
-Accuracy-Preserving Summation Algorithm - Ultimate Solution
+Accuracy-Preserving Summation Algorithm - 基于论文和C++实现的版本
 
-基于solution_example的稳定性 + 智能FP16优化
-目标：突破某些case到81.64，全部case在47.14以上
+参考：
+1. 论文：An Efficient Summation Algorithm for the Accuracy, Convergence and Reproducibility of Parallel Numerical Methods
+2. C++实现：A_Accuracy_Preserving_Summation_Algorithm.cpp
 
-核心策略（第一性原理）：
-1. 保底策略：全FP64（solution_example方式），保证A=0.1, Score=47.14
-2. 突破策略：大N且数据安全时，使用FP16分层，达到A=0.1, Score=81.64
-3. 安全第一：严格检查块内求和过程，避免INF和精度损失
-
-关键洞察：
-- solution_example：稳定但保守（全FP64）
-- solution_all_f16：激进但有效（某些case达到81.65）
-- 结合两者：保底47.14，突破81.64
+核心思想：
+- 使用线段树（segment tree）结构组织计算
+- 每个内部节点可以选择不同的精度（FP16/FP32/FP64）
+- 使用模拟退火算法优化精度选择
+- 最大化得分：Score = D / A，其中 D = 10.0 / sqrt(C + 0.5)
 
 使用方法：
-    python solution.py <input_file> <output_file>
+    python solution_public.py <input_file> <output_file>
 """
 import sys
 import struct
+import math
+import random
+import heapq
 
-B1 = 16
-B2 = 16
 FP16_MAX = 65504.0  # IEEE 754 binary16 最大正常数
 FP16_MIN = 6.103515625e-5  # IEEE 754 binary16 最小正常数
-FP32_MAX = 3.4028235e+38  # IEEE 754 binary32 最大正常数
+
+# 精度权重
+WEIGHT_H = 1.0  # FP16
+WEIGHT_S = 2.0  # FP32
+WEIGHT_D = 4.0  # FP64
 
 def float_to_fp16(x):
     """将双精度转换为半精度"""
@@ -39,372 +41,1103 @@ def float_to_fp32(x):
     packed = struct.pack('f', x)
     return struct.unpack('f', packed)[0]
 
-def check_block_summation_safe(values, precision):
-    """
-    第一性原理：检查块内求和过程是否安全
-    关键：不仅要检查块和值，还要检查中间累积值
-    """
-    if precision == 'd':
-        return True  # FP64总是安全
+class Node:
+    """线段树节点（支持Kahan求和误差补偿）"""
+    def __init__(self, real_sum=0.0, proposed_sum=0.0, node_type=2, idx=-1):
+        self.real_sum = real_sum  # 精确和（FP64）
+        self.proposed_sum = proposed_sum  # 使用指定精度计算的和
+        self.type = node_type  # 0=FP16(h), 1=FP32(s), 2=FP64(d)
+        self.cnt16 = 0  # FP16操作计数
+        self.cnt32 = 0  # FP32操作计数
+        self.cnt64 = 0  # FP64操作计数
+        self.bad = True  # 是否无效节点
+        self.idx = idx  # 节点索引
+        
+        # Kahan求和误差补偿器（仅用于FP16和FP32）
+        self.compensator = 0.0  # 误差补偿器，累积舍入误差
     
-    max_allowed = FP16_MAX if precision == 'h' else FP32_MAX
-    
-    # 模拟求和过程，检查每一步的中间累积值
-    total = 0.0
-    for _, val in values:
-        if precision == 'h':
-            fp_total = float_to_fp16(total)
-            fp_val = float_to_fp16(val)
-            # 检查转换后是否溢出
-            if abs(fp_total) == float('inf') or abs(fp_val) == float('inf'):
-                return False
-            intermediate = fp_total + fp_val
-            # 检查中间和是否超过限制
-            if abs(intermediate) > max_allowed or abs(intermediate) == float('inf'):
-                return False
-            total = float_to_fp16(intermediate)
-            # 检查转换后是否溢出
-            if abs(total) == float('inf'):
-                return False
-        elif precision == 's':
-            fp_total = float_to_fp32(total)
-            fp_val = float_to_fp32(val)
-            # 检查转换后是否溢出
-            if abs(fp_total) == float('inf') or abs(fp_val) == float('inf'):
-                return False
-            intermediate = fp_total + fp_val
-            # 检查中间和是否超过限制
-            if abs(intermediate) > max_allowed or abs(intermediate) == float('inf'):
-                return False
-            total = float_to_fp32(intermediate)
-            # 检查转换后是否溢出
-            if abs(total) == float('inf'):
-                return False
-    
-    return True
+    def __repr__(self):
+        return f"Node(real={self.real_sum}, proposed={self.proposed_sum}, type={self.type}, compensator={self.compensator:.2e}, cnt16={self.cnt16}, cnt32={self.cnt32}, cnt64={self.cnt64}, bad={self.bad}, idx={self.idx})"
 
-def is_fp16_safe(chunk_values):
-    """检查块是否安全使用FP16（包含块内求和过程检查）"""
-    if not chunk_values:
-        return True
+def kahan_add_fp16(a, b, compensator):
+    """
+    FP16精度的Kahan求和
+    返回：(sum, new_compensator)
     
-    max_abs = max(abs(v) for _, v in chunk_values)
-    abs_sum = sum(abs(v) for _, v in chunk_values)
+    注意：这个函数假设输入a和b已经是FP16精度，compensator也是FP16精度
+    """
+    # 将输入转换为FP16（确保精度一致）
+    a_fp16 = float_to_fp16(a)
+    b_fp16 = float_to_fp16(b)
+    comp_fp16 = float_to_fp16(compensator)
     
-    # 基本检查
-    if max_abs > FP16_MAX or abs_sum > FP16_MAX:
-        return False
+    # Kahan求和步骤
+    # 1. 将之前的误差补偿回来：y = b - c
+    y = float_to_fp16(b_fp16 - comp_fp16)
     
-    non_zero = [abs(v) for _, v in chunk_values if abs(v) > 0]
-    if non_zero and min(non_zero) < FP16_MIN:
-        return False
+    # 2. 计算新的和：t = a + y
+    t = float_to_fp16(a_fp16 + y)
     
-    # 关键：检查块内求和过程是否安全
-    if not check_block_summation_safe(chunk_values, 'h'):
-        return False
+    # 3. 计算新的误差：c = (t - a) - y
+    # 使用误差自由变换（Error-Free Transformation）
+    t_minus_a = float_to_fp16(t - a_fp16)
+    new_compensator = float_to_fp16(y - t_minus_a)
     
-    return True
+    # 4. 返回结果和新的补偿器
+    return t, new_compensator
 
-def check_global_fp16_safe(values):
+def kahan_add_fp16_with_compensators(a_sum, a_comp, b_sum, b_comp):
     """
-    全局检测：判断是否可以使用FP16策略
-    严格检查：考虑分层后的累积和，确保不会溢出
-    新增：检查精度损失风险（基于04.txt vs 08.txt的分析）
+    改进的FP16 Kahan求和：正确处理两个值和它们的补偿器
+    
+    问题：直接加回补偿器会导致精度损失（当补偿器很小时）
+    解决：使用两阶段Kahan求和，先合并补偿器，再合并主值
+    
+    参数：
+    - a_sum, a_comp: 第一个值及其补偿器（FP64精度）
+    - b_sum, b_comp: 第二个值及其补偿器（FP64精度）
+    
+    返回：(sum_fp16, compensator_fp16)
     """
-    if not values:
-        return True
+    import math
     
-    max_abs = max(abs(v) for _, v in values)
-    abs_sum = sum(abs(v) for _, v in values)
-    
-    # 基本检查：单个值不能超过FP16_MAX
-    if max_abs > FP16_MAX:
-        return False
-    
-    # 检查正负和：考虑最坏情况（所有正数或所有负数）
-    pos_sum = sum(v for _, v in values if v > 0)
-    neg_sum = abs(sum(v for _, v in values if v < 0))
-    max_possible_sum = max(pos_sum, neg_sum)
-    
-    # 关键：如果最大可能和超过FP16_MAX，不能用FP16
-    # 因为即使分层，最终合并时也会溢出
-    if max_possible_sum > FP16_MAX:
-        return False
-    
-    # 检查下溢：最小非零值不能太小
-    non_zero = [abs(v) for _, v in values if abs(v) > 0]
-    if non_zero and min(non_zero) < FP16_MIN:
-        return False
-    
-    # 额外检查：估算分层后的块和
-    # 如果块数较多，需要确保中间层累积和不会超过FP16_MAX
-    n = len(values)
-    num_blocks = (n + B1 - 1) // B1
-    if num_blocks > 1:
-        # 估算每个块的平均和（考虑最坏情况：所有值同号）
-        avg_block_sum = max_possible_sum / num_blocks
-        # 如果平均块和接近FP16_MAX，可能不安全
-        if avg_block_sum > FP16_MAX * 0.9:
-            return False
-    
-    # 关键检查：验证整个列表在FP16下求和过程的安全性
-    # 这确保了即使单个值和总和都在范围内，中间累积过程也不会溢出
-    if not check_block_summation_safe(values, 'h'):
-        return False
-    
-    # 【新增】精度损失风险检查（基于04.txt vs 08.txt和25.txt的分析）
-    # 关键发现1：如果单值转换误差大，会导致精度损失（A > 0.1）
-    # 指标1：最大单值转换误差
-    max_single_error = 0.0
-    for _, v in values:
-        if abs(v) > 0:
-            fp16_v = float_to_fp16(v)
-            error = abs(v - fp16_v)
-            if abs(v) > 0:
-                rel_error = error / abs(v)
-                max_single_error = max(max_single_error, rel_error)
-    
-    # 阈值：如果最大相对误差 > 1e-5，可能精度损失
-    # 04.txt: 1.95e-04 → 精度损失（A=0.2991）
-    # 08.txt: 0.00e+00 → 完美精度（A=0.1）
-    if max_single_error > 1e-5:
-        return False
-    
-    # 指标2：简单数值比例（2的幂次、整数等）
-    # 如果大部分值不是"简单"数值，可能精度损失
-    simple_count = 0
-    for _, v in values:
-        if v == 0:
-            simple_count += 1
-        elif abs(v) == abs(int(v)):
-            simple_count += 1  # 整数
+    # 检查输入是否为inf或nan
+    if not (math.isfinite(a_sum) and math.isfinite(b_sum)):
+        # 如果输入是inf或nan，返回一个合理的值
+        if math.isfinite(a_sum):
+            return float_to_fp16(a_sum), 0.0
+        elif math.isfinite(b_sum):
+            return float_to_fp16(b_sum), 0.0
         else:
-            # 检查是否是2的幂次（包括正负幂次）
-            # 对于小数（如0.0625=2^-4），需要乘以2的幂次变成整数
-            # 对于大于1的数（如8=2^3），已经是整数，但也要检查是否是2的幂次
-            is_simple = False
-            # 检查正幂次（2^1到2^30）：v * 2^power 是否为整数
-            for power in range(1, 31):
-                test_val = v * (2 ** power)
-                if abs(test_val - round(test_val)) < 1e-10:
-                    is_simple = True
-                    break
-            # 如果还没找到，检查负幂次（2^-1到2^-30）：v / 2^power 是否为整数
-            if not is_simple:
-                for power in range(1, 31):
-                    test_val = v / (2 ** power)
-                    if abs(test_val - round(test_val)) < 1e-10:
-                        is_simple = True
-                        break
-            if is_simple:
-                simple_count += 1
+            return 0.0, 0.0
     
-    simple_ratio = simple_count / len(values)
-    # 阈值：如果简单数值比例 < 50%，可能精度损失
-    # 04.txt: 10% → 精度损失
-    # 08.txt: 100% → 完美精度
-    if simple_ratio < 0.5:
-        return False
+    if not (math.isfinite(a_comp) and math.isfinite(b_comp)):
+        # 如果补偿器是inf或nan，设为0
+        a_comp = 0.0 if not math.isfinite(a_comp) else a_comp
+        b_comp = 0.0 if not math.isfinite(b_comp) else b_comp
     
-    # 【新增】指标3：动态范围检查（基于25.txt的分析）
-    # 关键发现：即使单个值精确，如果动态范围太大，求和时也会精度损失
-    # 原因：FP16只有11位有效数字（约3.3位十进制），大数+小数时小数会被舍入
-    non_zero_abs = [abs(v) for _, v in values if abs(v) > 0]
-    if non_zero_abs:
-        max_abs = max(non_zero_abs)
-        min_abs = min(non_zero_abs)
-        dynamic_range = max_abs / min_abs
-        
-        # 阈值：如果动态范围 > 10^3，可能精度损失
-        # 25.txt: 1.05e+06 → 精度损失（A=0.6760，Score=12.08）
-        # 08.txt: 4.0 → 完美精度（A=0.1，Score=81.65）
-        # FP16有效位数约3.3位十进制，所以10^3是合理阈值
-        if dynamic_range > 1000.0:
-            return False
+    # 策略：两阶段Kahan求和
+    # 阶段1：合并主值（在FP16精度下）
+    a_main_fp16 = float_to_fp16(a_sum)
+    b_main_fp16 = float_to_fp16(b_sum)
     
-    # 【关键新增】指标4：分层求和过程模拟检查（基于81-90.txt的分析）
-    # 关键发现：即使所有基本检查都通过，分层求和时仍可能累积误差
-    # 81-90.txt: 单值误差=0，简单比例=100%，动态范围=512，但FP16相对误差在1e-4级别
-    # 导致实际精度A达到0.58-0.66，得分只有12-14
-    # 解决方案：模拟实际的分层求和过程，如果相对误差>1e-5，拒绝使用FP16
-    fp64_sum = sum(v for _, v in values)
-    if abs(fp64_sum) > 0:
-        # 模拟分层求和过程（与实际算法一致）
-        # 1. 全局排序（按绝对值）
-        sorted_values = sorted(values, key=lambda x: abs(x[1]))
-        sorted_vals = [v for _, v in sorted_values]
-        
-        # 2. 第一层：构建叶子块
-        blocks = []
-        for i in range(0, len(sorted_vals), B1):
-            chunk = sorted_vals[i:min(i + B1, len(sorted_vals))]
-            # 块内排序（已经全局排序了，这里再排序一次）
-            chunk = sorted(chunk, key=lambda x: abs(x))
-            
-            # 块内求和（FP16）
-            block_sum = 0.0
-            for v in chunk:
-                fp16_v = float_to_fp16(v)
-                block_sum = float_to_fp16(block_sum + fp16_v)
-            blocks.append(block_sum)
-        
-        # 3. 中间层：递归合并块
-        while len(blocks) > 1:
-            # 排序
-            blocks = sorted(blocks, key=lambda x: abs(x))
-            
-            # 分组
-            new_blocks = []
-            for i in range(0, len(blocks), B2):
-                chunk = blocks[i:min(i + B2, len(blocks))]
-                # 块间求和（FP16）
-                chunk_sum = 0.0
-                for s in chunk:
-                    fp16_s = float_to_fp16(s)
-                    chunk_sum = float_to_fp16(chunk_sum + fp16_s)
-                new_blocks.append(chunk_sum)
-            blocks = new_blocks
-        
-        fp16_sum = blocks[0] if blocks else 0.0
-        
-        # 计算相对误差
-        fp16_rel_error = abs(fp64_sum - fp16_sum) / abs(fp64_sum)
-        
-        # 阈值：如果相对误差 > 1e-5，拒绝使用FP16
-        # 81-90.txt的FP16相对误差在1e-4级别，导致精度A=0.58-0.66
-        # 使用1e-5作为阈值，确保精度A接近0.1
-        if fp16_rel_error > 1e-5:
-            return False
-    
-    return True
-
-def choose_precision_for_block(chunk):
-    """
-    第一性原理：为块选择合适精度
-    策略：从低到高尝试（h -> s -> d），确保安全
-    """
-    if not chunk:
-        return 'h'
-    
-    max_abs = max(abs(x[1]) for x in chunk)
-    block_sum = sum(x[1] for x in chunk)
-    values_only = [x[1] for x in chunk]
-    
-    # 如果超过FP32_MAX，必须用FP64
-    if max_abs > FP32_MAX or abs(block_sum) > FP32_MAX:
-        return 'd'
-    
-    # 尝试FP16：检查基本条件和求和过程
-    if max_abs <= FP16_MAX and abs(block_sum) <= FP16_MAX:
-        if check_block_summation_safe(chunk, 'h'):
-            return 'h'
-    
-    # 尝试FP32：检查基本条件和求和过程
-    if max_abs <= FP32_MAX and abs(block_sum) <= FP32_MAX:
-        if check_block_summation_safe(chunk, 's'):
-            return 's'
-    
-    # 否则用FP64
-    return 'd'
-
-def build_leaf_blocks(values, block_size):
-    """
-    构建叶子块，ACM冠军级优化：
-    1. 索引连续，排序不产生内存惩罚
-    2. 按绝对值排序提升精度
-    3. 严格检查块内求和过程，避免溢出
-    """
-    blocks = []
-    for i in range(0, len(values), block_size):
-        chunk = values[i:min(i + block_size, len(values))]
-        
-        # 关键优化：按绝对值排序提升精度
-        # 索引连续（1-16, 17-32），排序后|j-i|≤15，不产生惩罚
-        chunk = sorted(chunk, key=lambda x: abs(x[1]))
-        
-        indices = [x[0] for x in chunk]
-        val = sum(x[1] for x in chunk)
-        
-        # 第一性原理：选择精度时检查求和过程
-        precision = choose_precision_for_block(chunk)
-        
-        if len(indices) == 1:
-            blocks.append((indices[0], val, precision))
+    # 检查转换后的值
+    if not (math.isfinite(a_main_fp16) and math.isfinite(b_main_fp16)):
+        # 如果转换后是inf，直接返回
+        if math.isfinite(a_main_fp16):
+            return a_main_fp16, 0.0
+        elif math.isfinite(b_main_fp16):
+            return b_main_fp16, 0.0
         else:
-            blocks.append(("{" + precision + ":" + ",".join(indices) + "}", val, precision))
-    return blocks
+            return 0.0, 0.0
+    
+    sum_main, comp_main = kahan_add_fp16(a_main_fp16, b_main_fp16, 0.0)
+    
+    # 检查Kahan求和的结果
+    if not math.isfinite(sum_main):
+        return sum_main if math.isfinite(sum_main) else 0.0, 0.0
+    
+    if not math.isfinite(comp_main):
+        comp_main = 0.0
+    
+    # 阶段2：合并补偿器（在FP64精度下，然后转换为FP16）
+    # 补偿器通常很小，需要小心处理
+    total_comp_fp64 = a_comp + b_comp + comp_main
+    
+    # 检查total_comp_fp64
+    if not math.isfinite(total_comp_fp64):
+        total_comp_fp64 = 0.0
+    
+    # 将补偿器转换为FP16并加到主值
+    comp_fp16 = float_to_fp16(total_comp_fp64)
+    
+    # 检查comp_fp16
+    if not math.isfinite(comp_fp16):
+        comp_fp16 = 0.0
+    
+    # 使用Kahan求和将补偿器加到主值
+    final_sum, final_comp = kahan_add_fp16(sum_main, comp_fp16, 0.0)
+    
+    # 检查final_sum和final_comp
+    if not math.isfinite(final_sum):
+        return final_sum if math.isfinite(final_sum) else sum_main, 0.0
+    
+    if not math.isfinite(final_comp):
+        final_comp = 0.0
+    
+    # 计算剩余的补偿器（在FP64精度下）
+    remaining_comp = total_comp_fp64 - comp_fp16
+    if not math.isfinite(remaining_comp):
+        remaining_comp = 0.0
+    
+    final_comp_fp64 = final_comp + remaining_comp
+    if not math.isfinite(final_comp_fp64):
+        final_comp_fp64 = final_comp
+    
+    # 转换为FP16（注意：如果final_comp_fp64很小，可能被丢失）
+    final_comp_fp16 = float_to_fp16(final_comp_fp64)
+    if not math.isfinite(final_comp_fp16):
+        final_comp_fp16 = 0.0
+    
+    return final_sum, final_comp_fp16
 
-def reduce_level(blocks, use_fp16=True, block_size=B2):
+def kahan_add_fp32(a, b, compensator):
     """
-    递归归约，ACM冠军级优化：
-    1. 中间层排序不影响内存惩罚（不涉及原始索引）
-    2. 保守策略：中间层用d保证精度，避免累积误差
-    3. 只有在所有块都是h且累积和很小时，才考虑用h
+    FP32精度的Kahan求和
+    返回：(sum, new_compensator)
+    
+    注意：这个函数假设输入a和b已经是FP32精度，compensator也是FP32精度
     """
-    if len(blocks) == 1:
-        return blocks[0][0]
+    # 将输入转换为FP32（确保精度一致）
+    a_fp32 = float_to_fp32(a)
+    b_fp32 = float_to_fp32(b)
+    comp_fp32 = float_to_fp32(compensator)
     
-    # 中间层排序：提升精度，不影响内存惩罚
-    blocks.sort(key=lambda x: abs(x[1]))
+    # Kahan求和步骤
+    # 1. 将之前的误差补偿回来：y = b - c
+    y = float_to_fp32(b_fp32 - comp_fp32)
     
-    groups = []
-    for i in range(0, len(blocks), block_size):
-        chunk = blocks[i:min(i + block_size, len(blocks))]
-        parts = [x[0] for x in chunk]
-        chunk_sums = [x[1] for x in chunk]
-        val = sum(chunk_sums)
-        
-        if len(parts) == 1:
-            groups.append((parts[0], val, chunk[0][2]))
+    # 2. 计算新的和：t = a + y
+    t = float_to_fp32(a_fp32 + y)
+    
+    # 3. 计算新的误差：c = (t - a) - y
+    t_minus_a = float_to_fp32(t - a_fp32)
+    new_compensator = float_to_fp32(y - t_minus_a)
+    
+    # 4. 返回结果和新的补偿器
+    return t, new_compensator
+
+def kahan_add_fp32_with_compensators(a_sum, a_comp, b_sum, b_comp):
+    """
+    改进的FP32 Kahan求和：正确处理两个值和它们的补偿器
+    
+    参数：
+    - a_sum, a_comp: 第一个值及其补偿器（FP64精度）
+    - b_sum, b_comp: 第二个值及其补偿器（FP64精度）
+    
+    返回：(sum_fp32, compensator_fp32)
+    """
+    import math
+    
+    # 检查输入是否为inf或nan
+    if not (math.isfinite(a_sum) and math.isfinite(b_sum)):
+        # 如果输入是inf或nan，返回一个合理的值
+        if math.isfinite(a_sum):
+            return float_to_fp32(a_sum), 0.0
+        elif math.isfinite(b_sum):
+            return float_to_fp32(b_sum), 0.0
         else:
-            # 第一性原理：中间层保守策略，优先保证精度
-            abs_sum = sum(abs(s) for s in chunk_sums)
-            max_block_sum = max(abs(s) for s in chunk_sums)
-            all_h = all(x[2] == 'h' for x in chunk)
-            
-            # 选择精度策略：在保证精度的前提下尽量降低成本
-            if abs_sum > FP32_MAX or max_block_sum > FP32_MAX:
-                precision = 'd'  # 必须用FP64
-            elif abs_sum > FP16_MAX or max_block_sum > FP16_MAX:
-                precision = 'd'  # 超过FP16_MAX，用FP64保证精度
-            elif use_fp16 and all_h and abs_sum <= FP16_MAX:
-                # 所有块都是h，且累积和在FP16范围内
-                # 关键：检查中间层求和过程是否安全
-                # 模拟中间层求和，检查每一步
-                safe_for_h = True
-                temp_sum = 0.0
-                for s in chunk_sums:
-                    fp_temp = float_to_fp16(temp_sum)
-                    fp_s = float_to_fp16(s)
-                    if abs(fp_temp) == float('inf') or abs(fp_s) == float('inf'):
-                        safe_for_h = False
-                        break
-                    intermediate = fp_temp + fp_s
-                    if abs(intermediate) > FP16_MAX or abs(intermediate) == float('inf'):
-                        safe_for_h = False
-                        break
-                    temp_sum = float_to_fp16(intermediate)
-                    if abs(temp_sum) == float('inf'):
-                        safe_for_h = False
-                        break
-                
-                if safe_for_h:
-                    precision = 'h'  # 中间层也用h，降低成本
-                else:
-                    precision = 'd'  # 不安全，用d保证精度
+            return 0.0, 0.0
+    
+    if not (math.isfinite(a_comp) and math.isfinite(b_comp)):
+        # 如果补偿器是inf或nan，设为0
+        a_comp = 0.0 if not math.isfinite(a_comp) else a_comp
+        b_comp = 0.0 if not math.isfinite(b_comp) else b_comp
+    
+    # 策略：两阶段Kahan求和
+    # 阶段1：合并主值（在FP32精度下）
+    a_main_fp32 = float_to_fp32(a_sum)
+    b_main_fp32 = float_to_fp32(b_sum)
+    
+    # 检查转换后的值
+    if not (math.isfinite(a_main_fp32) and math.isfinite(b_main_fp32)):
+        # 如果转换后是inf，直接返回
+        if math.isfinite(a_main_fp32):
+            return a_main_fp32, 0.0
+        elif math.isfinite(b_main_fp32):
+            return b_main_fp32, 0.0
+        else:
+            return 0.0, 0.0
+    
+    sum_main, comp_main = kahan_add_fp32(a_main_fp32, b_main_fp32, 0.0)
+    
+    # 检查Kahan求和的结果
+    if not math.isfinite(sum_main):
+        return sum_main if math.isfinite(sum_main) else 0.0, 0.0
+    
+    if not math.isfinite(comp_main):
+        comp_main = 0.0
+    
+    # 阶段2：合并补偿器（在FP64精度下，然后转换为FP32）
+    total_comp_fp64 = a_comp + b_comp + comp_main
+    
+    # 检查total_comp_fp64
+    if not math.isfinite(total_comp_fp64):
+        total_comp_fp64 = 0.0
+    
+    # 将补偿器转换为FP32并加到主值
+    comp_fp32 = float_to_fp32(total_comp_fp64)
+    
+    # 检查comp_fp32
+    if not math.isfinite(comp_fp32):
+        comp_fp32 = 0.0
+    
+    # 使用Kahan求和将补偿器加到主值
+    final_sum, final_comp = kahan_add_fp32(sum_main, comp_fp32, 0.0)
+    
+    # 检查final_sum和final_comp
+    if not math.isfinite(final_sum):
+        return final_sum if math.isfinite(final_sum) else sum_main, 0.0
+    
+    if not math.isfinite(final_comp):
+        final_comp = 0.0
+    
+    # 计算剩余的补偿器（在FP64精度下）
+    remaining_comp = total_comp_fp64 - comp_fp32
+    if not math.isfinite(remaining_comp):
+        remaining_comp = 0.0
+    
+    final_comp_fp64 = final_comp + remaining_comp
+    if not math.isfinite(final_comp_fp64):
+        final_comp_fp64 = final_comp
+    
+    # 转换为FP32
+    final_comp_fp32 = float_to_fp32(final_comp_fp64)
+    if not math.isfinite(final_comp_fp32):
+        final_comp_fp32 = 0.0
+    
+    return final_sum, final_comp_fp32
+
+def combine(a, b, node_type):
+    """
+    合并两个子节点（使用Kahan求和减少误差）
+    根据node_type选择精度：0=FP16, 1=FP32, 2=FP64
+    
+    对于FP16和FP32，使用完整的Kahan求和，误差补偿器在树中传播
+    对于FP64，不使用Kahan（误差已经很小）
+    """
+    result = Node()
+    
+    if a.bad and b.bad:
+        return result
+    
+    if a.bad:
+        result = Node(b.real_sum, b.proposed_sum, b.type, b.idx)
+        result.cnt16 = b.cnt16
+        result.cnt32 = b.cnt32
+        result.cnt64 = b.cnt64
+        result.bad = b.bad
+        result.compensator = b.compensator
+        return result
+    
+    if b.bad:
+        result = Node(a.real_sum, a.proposed_sum, a.type, a.idx)
+        result.cnt16 = a.cnt16
+        result.cnt32 = a.cnt32
+        result.cnt64 = a.cnt64
+        result.bad = a.bad
+        result.compensator = a.compensator
+        return result
+    
+    result.bad = False
+    result.idx = a.idx // 2 if a.idx >= 0 else -1
+    
+    # 精确和（FP64）
+    result.real_sum = a.real_sum + b.real_sum
+    
+    # 操作计数
+    result.cnt16 = a.cnt16 + b.cnt16
+    result.cnt32 = a.cnt32 + b.cnt32
+    result.cnt64 = a.cnt64 + b.cnt64
+    
+    result.type = node_type
+    
+    # 根据精度类型计算proposed_sum（使用Kahan求和）
+    num1 = a.proposed_sum
+    num2 = b.proposed_sum
+    
+    if node_type == 0:  # FP16 - 使用改进的Kahan求和
+        # 改进策略：使用专门的函数处理补偿器，避免精度损失
+        # 在FP64精度下合并补偿器，然后转换为FP16
+        sum_fp16, new_comp = kahan_add_fp16_with_compensators(
+            num1, a.compensator,
+            num2, b.compensator
+        )
+        
+        result.proposed_sum = sum_fp16
+        result.compensator = new_comp
+        result.cnt16 += 1
+        
+    elif node_type == 1:  # FP32 - 使用改进的Kahan求和
+        # 改进策略：使用专门的函数处理补偿器，避免精度损失
+        # 在FP64精度下合并补偿器，然后转换为FP32
+        sum_fp32, new_comp = kahan_add_fp32_with_compensators(
+            num1, a.compensator,
+            num2, b.compensator
+        )
+        
+        result.proposed_sum = sum_fp32
+        result.compensator = new_comp
+        result.cnt32 += 1
+        
+    else:  # node_type == 2, FP64 - 不使用Kahan（误差已经很小）
+        result.proposed_sum = num1 + num2
+        result.compensator = 0.0  # FP64不需要补偿器
+        result.cnt64 += 1
+    
+    return result
+
+def complete_update(solution):
+    """完全更新线段树：从叶子节点向上更新所有节点"""
+    n = len(solution) // 2
+    
+    # 从下往上更新
+    for i in range(n - 1, 0, -1):
+        left_idx = i << 1
+        right_idx = (i << 1) | 1
+        if left_idx < len(solution) and right_idx < len(solution):
+            solution[i] = combine(solution[left_idx], solution[right_idx], solution[i].type)
+
+def single_update(solution, idx, node_type):
+    """单点更新：更新指定节点及其所有祖先节点"""
+    n = len(solution) // 2
+    
+    # 更新当前节点
+    left_idx = idx << 1
+    right_idx = (idx << 1) | 1
+    if left_idx < len(solution) and right_idx < len(solution):
+        solution[idx] = combine(solution[left_idx], solution[right_idx], node_type)
+    
+    # 向上更新祖先节点
+    idx = idx >> 1
+    while idx > 0:
+        left_idx = idx << 1
+        right_idx = (idx << 1) | 1
+        if left_idx < len(solution) and right_idx < len(solution):
+            solution[idx] = combine(solution[left_idx], solution[right_idx], solution[idx].type)
+        idx = idx >> 1
+
+def get_accuracy_score(solution):
+    """
+    计算精度得分A（考虑Kahan补偿器）
+    严格按照赛题PDF中的公式：
+    A = (max(|Sc-Se|/max(|Se|, 10^-200), 10^-20))^0.05
+    
+    对于使用Kahan求和的节点，将补偿器加回proposed_sum以获得更精确的结果
+    
+    改进：在FP64精度下合并proposed_sum和compensator，然后再转换为目标精度
+    这样可以避免在低精度下相加导致的精度损失
+    """
+    import math
+    
+    root = solution[1]
+    Se = root.real_sum
+    
+    # 对于FP16和FP32，将补偿器加回以获得更精确的结果
+    if root.type == 0:  # FP16
+        # 检查inf和nan
+        if not (math.isfinite(root.proposed_sum) and math.isfinite(root.compensator)):
+            # 如果proposed_sum或compensator是inf/nan，使用proposed_sum
+            Sc = root.proposed_sum if math.isfinite(root.proposed_sum) else 0.0
+        else:
+            # 【改进】在FP64精度下相加，然后转换为FP16
+            # 这样可以避免在FP16精度下相加导致的精度损失
+            # 使用Kahan求和的方式，确保小补偿器不会被丢失
+            total_fp64 = root.proposed_sum + root.compensator
+            if not math.isfinite(total_fp64):
+                Sc = root.proposed_sum if math.isfinite(root.proposed_sum) else 0.0
             else:
-                # 有非h块或数据不安全，用d保证精度
-                precision = 'd'
-            
-            groups.append(("{" + precision + ":" + ",".join(parts) + "}", val, precision))
+                # 转换为FP16，但保留精度信息
+                Sc = float_to_fp16(total_fp64)
+                # 如果补偿器很大，可能需要额外处理
+                # 但通常补偿器很小，直接转换即可
+    elif root.type == 1:  # FP32
+        # 检查inf和nan
+        if not (math.isfinite(root.proposed_sum) and math.isfinite(root.compensator)):
+            # 如果proposed_sum或compensator是inf/nan，使用proposed_sum
+            Sc = root.proposed_sum if math.isfinite(root.proposed_sum) else 0.0
+        else:
+            # 【改进】在FP64精度下相加，然后转换为FP32
+            # 这样可以避免在FP32精度下相加导致的精度损失
+            # 使用Kahan求和的方式，确保小补偿器不会被丢失
+            total_fp64 = root.proposed_sum + root.compensator
+            if not math.isfinite(total_fp64):
+                Sc = root.proposed_sum if math.isfinite(root.proposed_sum) else 0.0
+            else:
+                # 转换为FP32，但保留精度信息
+                Sc = float_to_fp32(total_fp64)
+                # 如果补偿器很大，可能需要额外处理
+                # 但通常补偿器很小，直接转换即可
+    else:  # FP64
+        Sc = root.proposed_sum
     
-    if len(groups) == 1:
-        return groups[0][0]
-    return reduce_level(groups, use_fp16, block_size)
+    # 检查Sc和Se是否为inf或nan
+    if not math.isfinite(Sc) or not math.isfinite(Se):
+        # 如果Sc或Se是inf/nan，返回一个很大的A值（表示误差很大）
+        # 但不要返回inf，而是返回一个有限的大值
+        return 1.0  # 返回一个较大的A值，表示误差很大
+    
+    eps1 = 1e-200
+    eps2 = 1e-20
+    expo = 0.05
+    
+    abs_diff = abs(Sc - Se)
+    
+    # 检查abs_diff是否为inf或nan
+    if not math.isfinite(abs_diff):
+        return 1.0  # 返回一个较大的A值
+    
+    # 计算归一化误差
+    if abs(Se) >= eps1:
+        # |Se| >= 10^-200，分母是 |Se|
+        if abs(Se) > 0:
+            normalized_error = abs_diff / abs(Se)
+        else:
+            normalized_error = abs_diff / eps1
+    else:
+        # |Se| < 10^-200，分母使用 10^-200
+        if abs(Se) > 0:
+            normalized_error = abs_diff / eps1
+        else:
+            # 精确值为0的情况
+            normalized_error = abs(Sc) / eps1 if abs(Sc) > 0 else eps2
+    
+    # 检查normalized_error是否为inf或nan
+    if not math.isfinite(normalized_error):
+        return 1.0  # 返回一个较大的A值
+    
+    # 取 max(..., 10^-20)
+    normalized_error = max(normalized_error, eps2)
+    
+    # 计算 A = (normalized_error)^0.05
+    A = normalized_error ** expo
+    
+    # 检查A是否为inf或nan
+    if not math.isfinite(A):
+        return 1.0  # 返回一个较大的A值
+    
+    # 最小值是0.1（当完全精确时，A = (10^-20)^0.05 = 0.1）
+    return max(0.1, A)
+
+def get_weight(solution):
+    """计算总权重W"""
+    root = solution[1]
+    W = root.cnt16 * WEIGHT_H + root.cnt32 * WEIGHT_S + root.cnt64 * WEIGHT_D
+    return W
+
+def fitness(solution, n):
+    """
+    计算适应度（得分）
+    Score = D / A
+    其中：
+    - C = W / (N - 1)
+    - D = 10.0 / sqrt(C + 0.5)
+    - A = 精度得分
+    
+    【改进】移除对根节点的惩罚，让算法自由探索所有精度组合
+    """
+    A = get_accuracy_score(solution)
+    W = get_weight(solution)
+    
+    # 不再对根节点使用低精度进行惩罚，让算法自由探索
+    
+    if n > 1:
+        C = W / (n - 1)
+    else:
+        C = W
+    
+    D = 10.0 / math.sqrt(C + 0.5)
+    score = D / A
+    
+    return score
+
+def estimate_error_contribution(solution, idx):
+    """
+    估计节点对最终误差的贡献（非线性误差传播模型）
+    
+    基于误差传播理论：
+    - 误差会从子节点传播到父节点
+    - 浅层节点的误差影响更大
+    - 节点值的相对大小也会影响误差传播
+    - 【根本改进】根节点的误差贡献最大，直接影响最终结果
+    
+    返回：误差贡献估计值（越大，误差影响越大）
+    """
+    if idx >= len(solution) or solution[idx].bad:
+        return 0.0
+    
+    # 【根本改进】根节点的误差贡献最大，直接影响最终结果
+    if idx == 1:  # 根节点
+        return 10.0  # 非常大的值，确保总是被优先优化
+    
+    node = solution[idx]
+    
+    # 1. 深度因子：浅层节点误差影响更大（非线性）
+    depth = math.log2(idx + 1) if idx > 0 else 0
+    depth_factor = 1.0 / (depth + 1.0)  # 浅层节点因子更大
+    
+    # 2. 值的大小因子：大值的相对误差影响更大
+    abs_value = abs(node.real_sum)
+    if abs_value > 0:
+        # 使用对数尺度，避免硬阈值
+        value_factor = math.log10(abs_value + 1.0) / 10.0
+    else:
+        value_factor = 0.0
+    
+    # 3. 子树大小因子：子树越大，误差累积越多
+    # 估算子树大小（简化：使用节点索引范围）
+    subtree_size = 1
+    left_idx = idx << 1
+    right_idx = (idx << 1) | 1
+    if left_idx < len(solution) and not solution[left_idx].bad:
+        subtree_size += 1
+    if right_idx < len(solution) and not solution[right_idx].bad:
+        subtree_size += 1
+    size_factor = math.log(subtree_size + 1.0) / 5.0
+    
+    # 综合误差贡献（非线性组合）
+    error_contribution = depth_factor * (1.0 + value_factor + size_factor)
+    
+    return error_contribution
+
+def roulette(idx, solution=None):
+    """
+    改进的轮盘赌选择精度类型（基于误差传播模型）
+    
+    策略：
+    1. 基础：根据节点深度调整概率
+    2. 动态：根据误差贡献调整概率（非线性）
+    3. 自适应：考虑当前解的误差状态
+    4. 【根本改进】根节点更倾向于高精度，但不强制（平衡精度和成本）
+    """
+    # 【根本改进】根节点更倾向于高精度，但不强制
+    # 这样可以在fitness函数中平衡精度和成本，找到最优解
+    if idx == 1:  # 根节点
+        # 根节点：80%概率FP64，15%概率FP32，5%概率FP16
+        # 这样既保证精度优先，又允许探索成本优化
+        r = random.random()
+        if r < 0.80:
+            return 2  # FP64（高精度优先）
+        elif r < 0.95:
+            return 1  # FP32（适度精度）
+        else:
+            return 0  # FP16（允许探索，但fitness函数会惩罚）
+    
+    h = math.log2(idx + 1) if idx > 0 else 0
+    
+    # 基础概率（基于深度）
+    pH_base = 1.0 / (h + 1)  # FP16概率
+    pD_base = h / (h + 1)    # FP64概率
+    pS_base = (pH_base + pD_base) / 2  # FP32概率
+    
+    # 如果提供了solution，根据误差贡献调整概率
+    if solution is not None and idx < len(solution):
+        error_contrib = estimate_error_contribution(solution, idx)
+        
+        # 误差贡献越大，越倾向于高精度（非线性调整）
+        # 使用sigmoid函数平滑过渡，避免硬阈值
+        error_factor = 1.0 / (1.0 + math.exp(-5.0 * (error_contrib - 0.5)))
+        
+        # 调整概率：误差贡献大时，增加FP64概率
+        pD_base = pD_base * (1.0 + error_factor)
+        pH_base = pH_base * (1.0 - error_factor * 0.5)  # 减少FP16概率
+        pS_base = (pH_base + pD_base) / 2  # 重新计算FP32概率
+    
+    s = pH_base + pD_base + pS_base
+    
+    # 归一化概率
+    p = [pD_base / s, pS_base / s, pH_base / s]  # [FP64, FP32, FP16]
+    
+    # 累积概率
+    for i in range(1, 3):
+        p[i] += p[i - 1]
+    
+    # 随机选择
+    r = random.random()
+    if r <= p[0]:
+        return 2  # FP64
+    elif r <= p[1]:
+        return 1  # FP32
+    else:
+        return 0  # FP16
+
+def generate_solution(solution, n, temperature=None):
+    """
+    改进的生成新解：基于误差贡献优先优化关键节点（性能优化版）
+    
+    策略：
+    1. 优先选择误差贡献大的节点进行优化
+    2. 使用温度自适应：高温时随机探索，低温时精细优化
+    3. 非线性选择：误差贡献大的节点被选中的概率更高
+    
+    性能优化：
+    - 使用部分排序（只取前k个最大的），复杂度从O(N log N)降到O(N log k)
+    - 减少不必要的计算
+    """
+    changes = []
+    nn = len(solution) // 2
+    
+    # 【性能优化】对于大N，减少误差贡献计算的频率
+    # 使用缓存或减少计算节点数量
+    if nn > 500:
+        # 大N：只计算部分节点的误差贡献，使用采样
+        sample_size = min(100, nn - 1)
+        indices_to_check = random.sample(range(1, nn), sample_size)
+        error_contributions = []
+        for i in indices_to_check:
+            if not solution[i].bad:
+                contrib = estimate_error_contribution(solution, i)
+                error_contributions.append((i, contrib))
+    else:
+        # 小N：计算所有节点的误差贡献
+        error_contributions = []
+        for i in range(1, nn):
+            if not solution[i].bad:
+                contrib = estimate_error_contribution(solution, i)
+                error_contributions.append((i, contrib))
+    
+    if not error_contributions:
+        return changes
+    
+    # 【性能优化】使用部分排序，只取前k个最大的，而不是排序所有
+    # k值根据节点数量自适应调整，但不超过总节点数的一半
+    # 对于大N，进一步减少k值
+    if nn > 500:
+        k = min(max(10, len(error_contributions) // 20), len(error_contributions))
+    elif nn > 200:
+        k = min(max(15, len(error_contributions) // 15), len(error_contributions))
+    else:
+        k = min(max(20, len(error_contributions) // 10), len(error_contributions))
+    # 使用heapq.nlargest，复杂度O(N log k)而不是O(N log N)
+    top_contributions = heapq.nlargest(k, error_contributions, key=lambda x: x[1])
+    
+    # 温度自适应：高温时更随机，低温时更倾向于优化误差贡献大的节点
+    if temperature is not None and temperature > 0:
+        # 使用温度调整选择策略
+        # 高温：更随机；低温：更倾向于误差贡献大的节点
+        temperature_factor = min(1.0, temperature / 1000.0)  # 归一化温度
+        random_factor = temperature_factor * 0.5  # 随机因子
+    else:
+        random_factor = 0.3  # 默认30%随机
+    
+    # 选择要修改的节点（非线性选择）
+    # 【性能优化】对于大N，减少每次修改的节点数量
+    if nn > 500:
+        # 大N：减少修改节点数
+        num_changes = max(1, int(len(top_contributions) * (0.05 + random_factor * 0.1)))
+    else:
+        # 小N：正常修改
+        num_changes = max(1, int(len(top_contributions) * (0.1 + random_factor * 0.2)))
+    
+    selected_indices = set()
+    for _ in range(num_changes):
+        if random.random() < random_factor:
+            # 随机选择（从top_contributions中随机选择）
+            idx, _ = random.choice(top_contributions)
+        else:
+            # 基于误差贡献加权选择（非线性）
+            # 使用softmax-like选择，防止溢出
+            if top_contributions:
+                max_contrib = max(contrib for _, contrib in top_contributions)
+                # 减去最大值，防止exp溢出
+                weights = [math.exp((contrib - max_contrib) * 2.0) for _, contrib in top_contributions]
+                total_weight = sum(weights)
+                if total_weight > 0:
+                    r = random.random() * total_weight
+                    cumsum = 0.0
+                    idx = top_contributions[0][0]  # 默认值
+                    for i, (idx_val, contrib) in enumerate(top_contributions):
+                        cumsum += weights[i]
+                        if cumsum >= r:
+                            idx = idx_val
+                            break
+                else:
+                    # 如果权重都为0，随机选择
+                    idx, _ = random.choice(top_contributions)
+            else:
+                # 如果没有有效节点，跳过
+                continue
+        
+        if idx not in selected_indices:
+            selected_indices.add(idx)
+    
+    # 修改选中的节点
+    for idx in selected_indices:
+        if not solution[idx].bad:
+            # 使用改进的轮盘赌选择新类型
+            # 【性能优化】对于大N，简化roulette计算，不传入solution以避免重复计算误差贡献
+            # 【根本改进】根节点通过roulette函数已经更倾向于高精度，不需要强制
+            if n > 500:
+                new_type = roulette(idx, None)  # 不传入solution，使用基础概率
+            else:
+                new_type = roulette(idx, solution)  # 小N时使用完整计算
+            
+            # 保存旧类型
+            changes.append((idx, solution[idx].type))
+            single_update(solution, idx, new_type)
+    
+    return changes
+
+def simulated_annealing(solution, n, iterations=100, initial_temp=10000.0, alpha=0.5):
+    """
+    改进的模拟退火算法优化精度选择
+    
+    改进点：
+    1. 基于误差贡献优先优化关键节点
+    2. 温度自适应：高温探索，低温精细优化
+    3. 非线性选择策略，避免硬阈值
+    
+    参数：
+    - solution: 线段树
+    - n: 数据个数
+    - iterations: 迭代次数（根据N自适应调整）
+    - initial_temp: 初始温度（根据N自适应调整）
+    - alpha: 温度衰减系数
+    """
+    # 根据N自适应调整迭代次数和初始温度（非线性）
+    # 【性能优化】对于大N，减少迭代次数以避免超时
+    log_n = math.log(n + 1.0)
+    # 对于大N，使用更少的迭代次数
+    if n > 500:
+        # 大N：减少迭代次数
+        adaptive_iterations = int(iterations * (0.5 + log_n / 20.0))
+    elif n > 200:
+        # 中等N：适度减少
+        adaptive_iterations = int(iterations * (0.7 + log_n / 15.0))
+    else:
+        # 小N：正常迭代
+        adaptive_iterations = int(iterations * (1.0 + log_n / 10.0))
+    adaptive_initial_temp = initial_temp * (1.0 + log_n / 20.0)
+    
+    best_solution = [Node() for _ in solution]
+    for i in range(len(solution)):
+        best_solution[i] = Node(
+            solution[i].real_sum,
+            solution[i].proposed_sum,
+            solution[i].type,
+            solution[i].idx
+        )
+        best_solution[i].cnt16 = solution[i].cnt16
+        best_solution[i].cnt32 = solution[i].cnt32
+        best_solution[i].cnt64 = solution[i].cnt64
+        best_solution[i].bad = solution[i].bad
+        best_solution[i].compensator = solution[i].compensator
+    
+    best_fitness = fitness(solution, n)
+    current_fitness = best_fitness
+    temperature = adaptive_initial_temp
+    
+    # 记录当前A值，用于自适应调整
+    current_a = get_accuracy_score(solution)
+    
+    for i in range(adaptive_iterations):
+        # 生成新解（传入温度以自适应调整）
+        changes = generate_solution(solution, n, temperature)
+        
+        # 【性能优化】对于大N，减少fitness计算的频率
+        # 只在温度较高或每几次迭代时计算完整的fitness
+        if n > 500 and i % 3 != 0 and temperature < adaptive_initial_temp * 0.1:
+            # 大N且低温时，跳过部分fitness计算
+            new_fitness = current_fitness  # 使用旧值，避免计算
+            new_a = current_a
+        else:
+            new_fitness = fitness(solution, n)
+            new_a = get_accuracy_score(solution)
+        
+        delta = new_fitness - current_fitness
+        
+        # 更新最优解
+        if new_fitness > best_fitness:
+            best_fitness = new_fitness
+            current_a = new_a
+            # 深拷贝当前解
+            for j in range(len(solution)):
+                best_solution[j] = Node(
+                    solution[j].real_sum,
+                    solution[j].proposed_sum,
+                    solution[j].type,
+                    solution[j].idx
+                )
+                best_solution[j].cnt16 = solution[j].cnt16
+                best_solution[j].cnt32 = solution[j].cnt32
+                best_solution[j].cnt64 = solution[j].cnt64
+                best_solution[j].bad = solution[j].bad
+                best_solution[j].compensator = solution[j].compensator
+        
+        # 接受或拒绝新解
+        # 如果A值降低，更倾向于接受（非线性）
+        a_improvement = current_a - new_a
+        
+        # 防止溢出：限制指数参数范围
+        if temperature > 0:
+            if a_improvement > 0:
+                # A值降低，增加接受概率
+                exp_arg = (delta + a_improvement * 100.0) / temperature
+                # 限制范围，防止溢出
+                exp_arg = max(-700.0, min(700.0, exp_arg))
+                accept_prob = math.exp(exp_arg)
+            else:
+                # A值增加，正常接受概率
+                exp_arg = delta / temperature
+                # 限制范围，防止溢出
+                exp_arg = max(-700.0, min(700.0, exp_arg))
+                accept_prob = math.exp(exp_arg)
+        else:
+            # 温度太低，只接受更好的解
+            accept_prob = 0.0
+        
+        if delta > 0 or accept_prob > random.random():
+            current_fitness = new_fitness
+            current_a = new_a
+        else:
+            # 回退更改
+            changes.reverse()
+            for idx, old_type in changes:
+                single_update(solution, idx, old_type)
+        
+        # 降低温度（非线性衰减）
+        temperature *= alpha
+    
+    return best_solution
+
+def power_of_two(n):
+    """计算大于等于n的最小2的幂"""
+    p = 1
+    while p < n:
+        p <<= 1
+    return p
+
+def helper_type(node_type):
+    """将节点类型转换为字符串"""
+    if node_type == 0:
+        return "h"
+    elif node_type == 1:
+        return "s"
+    else:
+        return "d"
+
+def get_algorithm(solution, n, idx, nn):
+    """
+    递归生成算法表达式
+    格式：{type:left,right} 或 单个索引
+    """
+    # 叶子节点：返回索引
+    if idx >= nn:
+        if idx - nn + 1 <= n:
+            return str(idx - nn + 1)
+        else:
+            # 超出范围的节点，返回空（不应该出现）
+            return ""
+    
+    # 内部节点：递归处理左右子树
+    left_idx = idx << 1
+    right_idx = (idx << 1) | 1
+    
+    left = get_algorithm(solution, n, left_idx, nn)
+    right = get_algorithm(solution, n, right_idx, nn)
+    
+    # 如果左右子树都为空，返回空
+    if not left and not right:
+        return ""
+    
+    # 如果只有一个子树，只返回该子树（不应该出现，但处理一下）
+    if not left:
+        return right
+    if not right:
+        return left
+    
+    # 正常情况：返回 {type:left,right}
+    return "{" + helper_type(solution[idx].type) + ":" + left + "," + right + "}"
+
+def evaluate_fixed_precision_strategy(values, n, precision_type):
+    """
+    评估使用固定精度的策略
+    返回：(得分, 算法表达式)
+    """
+    nn = power_of_two(n)
+    solution = [Node() for _ in range(nn << 1)]
+    
+    # 初始化叶子节点
+    for i in range(n):
+        solution[i + nn] = Node(values[i], values[i], precision_type, i + 1)
+        solution[i + nn].bad = False
+        solution[i + nn].cnt16 = 0
+        solution[i + nn].cnt32 = 0
+        solution[i + nn].cnt64 = 0
+    
+    # 初始化内部节点为指定精度
+    for i in range(1, nn):
+        solution[i].type = precision_type
+    
+    # 完全更新线段树
+    complete_update(solution)
+    
+    score = fitness(solution, n)
+    expr = get_algorithm(solution, n, 1, nn)
+    
+    return score, expr, solution
+
+def evaluate_mixed_precision_strategy(values, n, bottom_type, top_type, switch_level):
+    """
+    评估混合精度策略
+    bottom_type: 底层精度（叶子节点附近）
+    top_type: 顶层精度（根节点附近）
+    switch_level: 切换的层级（从底向上数）
+    返回：(得分, 算法表达式)
+    """
+    nn = power_of_two(n)
+    total_levels = int(math.log2(nn)) + 1
+    
+    solution = [Node() for _ in range(nn << 1)]
+    
+    # 初始化叶子节点
+    for i in range(n):
+        solution[i + nn] = Node(values[i], values[i], bottom_type, i + 1)
+        solution[i + nn].bad = False
+        solution[i + nn].cnt16 = 0
+        solution[i + nn].cnt32 = 0
+        solution[i + nn].cnt64 = 0
+    
+    # 初始化内部节点，根据层级设置精度
+    for i in range(1, nn):
+        # 计算节点的深度（从根节点开始计数，根为0）
+        depth_from_root = int(math.log2(i)) if i > 0 else 0
+        # 转换为从叶子节点开始计数的层级
+        level_from_bottom = total_levels - 1 - depth_from_root
+        
+        if level_from_bottom < switch_level:
+            solution[i].type = bottom_type
+        else:
+            solution[i].type = top_type
+    
+    # 完全更新线段树
+    complete_update(solution)
+    
+    score = fitness(solution, n)
+    expr = get_algorithm(solution, n, 1, nn)
+    
+    return score, expr, solution
+
+def pairwise_sum_with_precision(values, precision_type):
+    """
+    使用指定精度进行pairwise求和
+    precision_type: 0=FP16, 1=FP32, 2=FP64
+    返回：计算结果
+    """
+    arr = list(values)
+    
+    # 初始转换到目标精度
+    if precision_type == 0:
+        arr = [float_to_fp16(v) for v in arr]
+    elif precision_type == 1:
+        arr = [float_to_fp32(v) for v in arr]
+    
+    while len(arr) > 1:
+        next_arr = []
+        for i in range(0, len(arr), 2):
+            if i + 1 < len(arr):
+                if precision_type == 0:
+                    result = float_to_fp16(arr[i] + arr[i + 1])
+                elif precision_type == 1:
+                    result = float_to_fp32(arr[i] + arr[i + 1])
+                else:
+                    result = arr[i] + arr[i + 1]
+                next_arr.append(result)
+            else:
+                next_arr.append(arr[i])
+        arr = next_arr
+    
+    return arr[0] if arr else 0.0
+
+def mixed_pairwise_sum(values, bottom_prec, top_prec, switch_level):
+    """
+    混合精度pairwise求和
+    前switch_level层用bottom_prec，之后用top_prec
+    返回：(结果值, 总操作数按最低成本精度计)
+    """
+    arr = list(values)
+    level = 0
+    
+    # 初始转换到底层精度
+    if bottom_prec == 0:
+        arr = [float_to_fp16(v) for v in arr]
+    elif bottom_prec == 1:
+        arr = [float_to_fp32(v) for v in arr]
+    
+    while len(arr) > 1:
+        next_arr = []
+        prec = bottom_prec if level < switch_level else top_prec
+        
+        for i in range(0, len(arr), 2):
+            if i + 1 < len(arr):
+                if prec == 0:
+                    result = float_to_fp16(arr[i] + arr[i + 1])
+                elif prec == 1:
+                    result = float_to_fp32(arr[i] + arr[i + 1])
+                else:
+                    result = arr[i] + arr[i + 1]
+                next_arr.append(result)
+            else:
+                next_arr.append(arr[i])
+        arr = next_arr
+        level += 1
+    
+    return arr[0] if arr else 0.0
+
+def build_pairwise_expression(n, precision_char):
+    """
+    构建pairwise求和表达式
+    O(N)时间复杂度
+    """
+    if n == 0:
+        return "0"
+    if n == 1:
+        return "1"
+    
+    # 初始化叶子节点
+    nodes = [str(i) for i in range(1, n + 1)]
+    
+    while len(nodes) > 1:
+        next_nodes = []
+        for i in range(0, len(nodes), 2):
+            if i + 1 < len(nodes):
+                expr = "{" + precision_char + ":" + nodes[i] + "," + nodes[i + 1] + "}"
+                next_nodes.append(expr)
+            else:
+                next_nodes.append(nodes[i])
+        nodes = next_nodes
+    
+    return nodes[0]
+
+def build_mixed_expression(n, bottom_char, top_char, switch_level):
+    """
+    构建混合精度表达式
+    O(N)时间复杂度
+    """
+    if n == 0:
+        return "0"
+    if n == 1:
+        return "1"
+    
+    nodes = [str(i) for i in range(1, n + 1)]
+    level = 0
+    
+    while len(nodes) > 1:
+        next_nodes = []
+        prec_char = bottom_char if level < switch_level else top_char
+        
+        for i in range(0, len(nodes), 2):
+            if i + 1 < len(nodes):
+                expr = "{" + prec_char + ":" + nodes[i] + "," + nodes[i + 1] + "}"
+                next_nodes.append(expr)
+            else:
+                next_nodes.append(nodes[i])
+        nodes = next_nodes
+        level += 1
+    
+    return nodes[0]
 
 def solve():
     """
-    主函数：基于solution_example的稳定性，添加智能FP16优化
+    主函数 - 优雅的O(N log N)算法
+    
+    核心策略：
+    1. 用FP64计算精确和（基准）
+    2. 依次检查：全FP16 -> 混合FP16+FP32 -> 全FP32 -> 全FP64
+    3. 选择能达到A=0.1的最低成本方案
+    
+    混合精度策略：底层用FP16（成本低），顶层用FP32/FP64（保精度）
+    只需尝试log(N)个switch点，总复杂度O(N log N)
     """
     if len(sys.argv) < 3:
         return
@@ -418,62 +1151,71 @@ def solve():
     if not content:
         return
     
-    N = int(content[0])
+    n = int(content[0])
     
-    if N == 0:
+    if n == 0:
         with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write("0\n")
         return
-    if N == 1:
+    
+    if n == 1:
         with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write("1\n")
         return
     
-    values = []
-    for i in range(N):
-        values.append((str(i + 1), float(content[i + 1])))
+    # 读取数据
+    values = [float(content[i + 1]) for i in range(n)]
     
-    # 【核心策略】先检查数据安全性，再决定精度
-    # 关键洞察：
-    # 1. 数据安全时，大N可以尝试FP16达到81.64
-    # 2. 小N时，即使数据安全，FP16也可能导致精度损失，优先用FP64保底47.14
-    # 3. 数据不安全时，用FP64保底47.14
+    # Step 1: 计算FP64精确和（基准）
+    exact_sum = pairwise_sum_with_precision(values, 2)
+    denom = max(abs(exact_sum), 1e-200)
     
-    # 检查全局数据是否安全使用FP16
-    use_fp16_globally = check_global_fp16_safe(values)
+    # Step 2: 检查全FP16
+    fp16_sum = pairwise_sum_with_precision(values, 0)
+    if math.isfinite(fp16_sum):
+        fp16_error = abs(fp16_sum - exact_sum) / denom
+        if fp16_error < 1e-20:
+            # 全FP16够精确，直接使用（成本最低）
+            result = build_pairwise_expression(n, 'h')
+            with open(output_path, 'w', encoding='utf-8', newline='') as f:
+                f.write(result + '\n')
+            return
     
-    if not use_fp16_globally:
-        # 数据不安全，使用FP64保底（solution_example方式）
-        # 保证A=0.1, Score=47.14
-        indices = ','.join(str(i) for i in range(1, N + 1))
-        result = f"{{d:{indices}}}"
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(result + '\n')
-        return
+    # Step 3: 全FP16不行，尝试混合精度（FP16底层 + FP32顶层）
+    # 计算总层数
+    total_levels = 0
+    temp_n = n
+    while temp_n > 1:
+        temp_n = (temp_n + 1) // 2
+        total_levels += 1
     
-    # 数据安全，但小N时保守策略：优先保证精度
-    # 经验值：N < 10时，即使数据安全，也优先用FP64保底
-    # 原因：小N时FP16的精度损失可能导致A > 0.1，得分反而低于47.14
-    # N >= 10时，如果数据安全，可以尝试FP16（如08.txt, 09.txt）
-    if N < 10:
-        # 极小N保守策略：FP64保底，保证A=0.1, Score=47.14
-        indices = ','.join(str(i) for i in range(1, N + 1))
-        result = f"{{d:{indices}}}"
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(result + '\n')
-        return
+    # 从顶层开始，逐步增加FP32的层数，直到误差足够小
+    for switch in range(total_levels, 0, -1):
+        mixed_sum = mixed_pairwise_sum(values, 0, 1, switch)  # FP16底层 + FP32顶层
+        if math.isfinite(mixed_sum):
+            mixed_error = abs(mixed_sum - exact_sum) / denom
+            if mixed_error < 1e-20:
+                # 找到了能达到A=0.1的最低成本混合精度
+                result = build_mixed_expression(n, 'h', 's', switch)
+                with open(output_path, 'w', encoding='utf-8', newline='') as f:
+                    f.write(result + '\n')
+                return
     
-    # 大N且数据安全，使用FP16分层策略（尝试突破81.64）
-    # 关键优化：全局排序提升精度（类似solution_all_f16）
-    # 按绝对值全局排序，相近数值先相加，减少舍入误差
-    sorted_values = sorted(values, key=lambda x: abs(x[1]))
+    # Step 4: FP16+FP32混合也不行，检查全FP32
+    fp32_sum = pairwise_sum_with_precision(values, 1)
+    if math.isfinite(fp32_sum):
+        fp32_error = abs(fp32_sum - exact_sum) / denom
+        if fp32_error < 1e-20:
+            result = build_pairwise_expression(n, 's')
+            with open(output_path, 'w', encoding='utf-8', newline='') as f:
+                f.write(result + '\n')
+            return
     
-    # 严格检查块内求和过程，避免INF和精度损失
-    blocks = build_leaf_blocks(sorted_values, B1)
-    result = reduce_level(blocks, use_fp16_globally, B2)
-    
+    # Step 5: 全都不行，使用FP64（保证精度）
+    result = build_pairwise_expression(n, 'd')
     with open(output_path, 'w', encoding='utf-8', newline='') as f:
         f.write(result + '\n')
 
 if __name__ == "__main__":
     solve()
+

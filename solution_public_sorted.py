@@ -523,23 +523,9 @@ def fitness(solution, n):
     - C = W / (N - 1)
     - D = 10.0 / sqrt(C + 0.5)
     - A = 精度得分
-    
-    【根本改进】对根节点使用低精度时增加惩罚，平衡精度和成本
-    根节点的精度直接影响最终结果，需要更高的精度要求
     """
     A = get_accuracy_score(solution)
     W = get_weight(solution)
-    
-    # 【根本改进】对根节点使用低精度时增加惩罚（非线性）
-    # 这确保精度和成本的平衡，而不是简单地强制使用FP64
-    root = solution[1]
-    if root.type == 0:  # 根节点使用FP16
-        # 根节点用FP16会导致严重的精度损失，增加惩罚
-        # 使用非线性惩罚，确保精度优先
-        A = A * (1.0 + 4.0)  # 增加4倍惩罚，使Score大幅降低
-    elif root.type == 1:  # 根节点使用FP32
-        # 根节点用FP32也可能导致精度损失，适度惩罚
-        A = A * (1.0 + 1.5)  # 增加1.5倍惩罚
     
     if n > 1:
         C = W / (n - 1)
@@ -900,6 +886,78 @@ def simulated_annealing(solution, n, iterations=100, initial_temp=10000.0, alpha
     
     return best_solution
 
+def get_exponent(x):
+    """获取浮点数的指数部分（以2为底）"""
+    if x == 0:
+        return -1000  # 特殊标记零值
+    try:
+        return int(math.floor(math.log2(abs(x))))
+    except:
+        return 0
+
+def group_and_sort_values(values):
+    """
+    分组和排序数据
+    
+    策略：
+    1. 按指数范围分组（每4个指数为一个组）
+    2. 按正负号分组
+    3. 组内按绝对值从小到大排序
+    4. 按组顺序重新排列
+    
+    返回：(排序后的值列表, 原始索引到新索引的映射)
+    """
+    n = len(values)
+    
+    # 创建分组：group_key -> [(原始索引, 值)]
+    groups = {}
+    
+    for i, val in enumerate(values):
+        # 确定符号
+        if val == 0:
+            sign = 'z'  # 零
+        elif val > 0:
+            sign = 'p'  # 正
+        else:
+            sign = 'n'  # 负
+        
+        # 确定指数范围（每4个指数为一个组）
+        exp = get_exponent(val)
+        exp_group = exp // 4  # 每4个指数为一组
+        
+        # 创建组键
+        group_key = (sign, exp_group)
+        
+        if group_key not in groups:
+            groups[group_key] = []
+        
+        groups[group_key].append((i + 1, val))  # 原始索引是1-based
+    
+    # 对每个组内按绝对值排序
+    for group_key in groups:
+        groups[group_key].sort(key=lambda x: abs(x[1]))
+    
+    # 按组键排序（先按符号：负、零、正；再按指数组）
+    def group_sort_key(key):
+        sign, exp_group = key
+        sign_order = {'n': 0, 'z': 1, 'p': 2}
+        return (sign_order[sign], exp_group)
+    
+    sorted_groups = sorted(groups.items(), key=lambda x: group_sort_key(x[0]))
+    
+    # 重新排列数据
+    sorted_values = []
+    index_mapping = {}  # 原始索引(1-based) -> 新索引(1-based)
+    
+    new_idx = 1
+    for _, items in sorted_groups:
+        for orig_idx, val in items:
+            sorted_values.append(val)
+            index_mapping[orig_idx] = new_idx
+            new_idx += 1
+    
+    return sorted_values, index_mapping
+
 def power_of_two(n):
     """计算大于等于n的最小2的幂"""
     p = 1
@@ -916,15 +974,25 @@ def helper_type(node_type):
     else:
         return "d"
 
-def get_algorithm(solution, n, idx, nn):
+def get_algorithm(solution, n, idx, nn, index_mapping=None):
     """
     递归生成算法表达式
     格式：{type:left,right} 或 单个索引
+    
+    参数：
+    - index_mapping: 新索引(1-based) -> 原始索引(1-based)的映射
+                     如果为None，则使用排序后的索引
     """
     # 叶子节点：返回索引
     if idx >= nn:
-        if idx - nn + 1 <= n:
-            return str(idx - nn + 1)
+        new_pos = idx - nn + 1
+        if new_pos <= n:
+            if index_mapping is not None:
+                # 映射回原始索引
+                orig_idx = index_mapping.get(new_pos, new_pos)
+                return str(orig_idx)
+            else:
+                return str(new_pos)
         else:
             # 超出范围的节点，返回空（不应该出现）
             return ""
@@ -933,8 +1001,8 @@ def get_algorithm(solution, n, idx, nn):
     left_idx = idx << 1
     right_idx = (idx << 1) | 1
     
-    left = get_algorithm(solution, n, left_idx, nn)
-    right = get_algorithm(solution, n, right_idx, nn)
+    left = get_algorithm(solution, n, left_idx, nn, index_mapping)
+    right = get_algorithm(solution, n, right_idx, nn, index_mapping)
     
     # 如果左右子树都为空，返回空
     if not left and not right:
@@ -976,7 +1044,15 @@ def solve():
         return
     
     # 读取数据
-    values = [float(content[i + 1]) for i in range(n)]
+    original_values = [float(content[i + 1]) for i in range(n)]
+    
+    # 【新增】分组和排序预处理
+    # 策略：按指数范围+正负号分组，组内按绝对值排序
+    sorted_values, index_mapping = group_and_sort_values(original_values)
+    values = sorted_values
+    
+    # 创建反向映射：新索引(1-based) -> 原始索引(1-based)
+    reverse_index_mapping = {new_idx: orig_idx for orig_idx, new_idx in index_mapping.items()}
     
     # 计算线段树大小（2的幂）
     nn = power_of_two(n)
@@ -997,20 +1073,7 @@ def solve():
     # 完全更新线段树
     complete_update(solution)
     
-    # 模拟退火优化
-    # 【性能优化】根据N调整迭代次数和参数，避免超时
-    if n > 1000:
-        # 超大N：大幅减少迭代次数
-        best_solution = simulated_annealing(solution, n, iterations=30, initial_temp=5000.0, alpha=0.6)
-    elif n > 500:
-        # 大N：减少迭代次数
-        best_solution = simulated_annealing(solution, n, iterations=50, initial_temp=7000.0, alpha=0.55)
-    elif n > 200:
-        # 中等N：适度减少
-        best_solution = simulated_annealing(solution, n, iterations=70, initial_temp=8000.0, alpha=0.5)
-    else:
-        # 小N：正常迭代
-        best_solution = simulated_annealing(solution, n, iterations=100, initial_temp=10000.0, alpha=0.5)
+    best_solution = simulated_annealing(solution, n, iterations=200, initial_temp=10000.0, alpha=0.8)
     
     # 【根本改进】检查根节点精度，如果使用低精度且fitness较低，则优化
     # 这允许在精度和成本之间找到平衡，而不是强制使用FP64
@@ -1038,34 +1101,8 @@ def solve():
             # 实际上，由于fitness函数对根节点低精度的惩罚，这种情况应该很少
             pass
     
-    # 【调试】对于 case 72，输出详细信息
-    if '72.txt' in input_path or n == 100:
-        root = best_solution[1]
-        A = get_accuracy_score(best_solution)
-        W = get_weight(best_solution)
-        
-        # 计算 Sc
-        if root.type == 0:
-            Sc = float_to_fp16(root.proposed_sum + root.compensator)
-        elif root.type == 1:
-            Sc = float_to_fp32(root.proposed_sum + root.compensator)
-        else:
-            Sc = root.proposed_sum
-        
-        rel_error = abs(Sc - root.real_sum) / abs(root.real_sum) if abs(root.real_sum) > 0 else abs(Sc - root.real_sum) / 1e-200
-        
-        print(f"\n[DEBUG Case 72]")
-        print(f"  Root type: {root.type} ({'FP16' if root.type==0 else 'FP32' if root.type==1 else 'FP64'})")
-        print(f"  Root proposed_sum: {root.proposed_sum:.15e}")
-        print(f"  Root compensator: {root.compensator:.15e}")
-        print(f"  Sc: {Sc:.15e}")
-        print(f"  Se: {root.real_sum:.15e}")
-        print(f"  相对误差: {rel_error:.15e}")
-        print(f"  A: {A:.6f}")
-        print(f"  W: {W}, cnt16={root.cnt16}, cnt32={root.cnt32}, cnt64={root.cnt64}")
-    
-    # 生成算法表达式
-    result = get_algorithm(best_solution, n, 1, nn)
+    # 生成算法表达式（传入索引映射，将排序后的索引映射回原始索引）
+    result = get_algorithm(best_solution, n, 1, nn, reverse_index_mapping)
     
     with open(output_path, 'w', encoding='utf-8', newline='') as f:
         f.write(result + '\n')
