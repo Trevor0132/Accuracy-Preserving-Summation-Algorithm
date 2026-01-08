@@ -1127,16 +1127,365 @@ def build_mixed_expression(n, bottom_char, top_char, switch_level):
     
     return nodes[0]
 
+def try_strategy_with_sorting(values, n, sort_key=None, sort_desc=True):
+    """
+    尝试不同策略，支持排序
+    
+    参数：
+    - values: 原始数据列表
+    - n: 数据个数
+    - sort_key: 排序键函数，None表示不排序
+    - sort_desc: 是否降序排序
+    
+    返回：(result_expr, success)
+    """
+    # 创建索引映射（用于构建表达式时保持原始索引）
+    indices = list(range(1, n + 1))
+    sorted_data = list(zip(values, indices))
+    
+    # 如果需要排序
+    if sort_key is not None:
+        sorted_data.sort(key=lambda x: sort_key(x[0]), reverse=sort_desc)
+        values_sorted = [x[0] for x in sorted_data]
+        indices_sorted = [x[1] for x in sorted_data]
+    else:
+        values_sorted = values
+        indices_sorted = indices
+    
+    # 计算FP64精确和（基准）
+    exact_sum = pairwise_sum_with_precision(values_sorted, 2)
+    denom = max(abs(exact_sum), 1e-200)
+    
+    # 计算总层数（用于混合精度）
+    total_levels = 0
+    temp_n = n
+    while temp_n > 1:
+        temp_n = (temp_n + 1) // 2
+        total_levels += 1
+    if total_levels == 0:
+        total_levels = 1  # 至少为1
+    
+    # Step 1: 检查全FP16
+    fp16_sum = pairwise_sum_with_precision(values_sorted, 0)
+    if math.isfinite(fp16_sum):
+        fp16_error = abs(fp16_sum - exact_sum) / denom
+        if fp16_error < 1e-20:
+            # 全FP16够精确，直接使用（成本最低）
+            if sort_key is None:
+                result = build_pairwise_expression(n, 'h')
+            else:
+                result = build_pairwise_expression_with_indices(n, indices_sorted, 'h')
+            return result, True
+    
+    # Step 2: 全FP16不行，尝试混合精度（FP16底层 + FP32顶层）
+    # 优化：使用采样策略，减少尝试次数
+    # 对于超大数据集，只尝试顶层和底层；对于大数据集，尝试3个点；对于小数据集，尝试所有点
+    if n > 5000:
+        # 超大数据集：只尝试顶层和底层（最快）
+        switch_points = [total_levels, 1] if total_levels > 1 else [1]
+    elif n > 1000:
+        # 大数据集：只尝试几个关键点（顶层、中间、底层）
+        switch_points = [total_levels, max(1, total_levels // 2), 1]
+    elif n > 100:
+        # 中等数据集：尝试更多点
+        switch_points = [total_levels, max(1, total_levels * 2 // 3), max(1, total_levels // 3), 1]
+    else:
+        # 小数据集：尝试所有点
+        switch_points = list(range(total_levels, 0, -1))
+    
+    for switch in switch_points:
+        mixed_sum = mixed_pairwise_sum(values_sorted, 0, 1, switch)  # FP16底层 + FP32顶层
+        if math.isfinite(mixed_sum):
+            mixed_error = abs(mixed_sum - exact_sum) / denom
+            if mixed_error < 1e-20:
+                # 找到了能达到A=0.1的最低成本混合精度
+                if sort_key is None:
+                    result = build_mixed_expression(n, 'h', 's', switch)
+                else:
+                    result = build_mixed_expression_with_indices(n, indices_sorted, 'h', 's', switch)
+                return result, True
+    
+    # Step 3: FP16+FP32混合也不行，检查全FP32
+    fp32_sum = pairwise_sum_with_precision(values_sorted, 1)
+    if math.isfinite(fp32_sum):
+        fp32_error = abs(fp32_sum - exact_sum) / denom
+        if fp32_error < 1e-20:
+            if sort_key is None:
+                result = build_pairwise_expression(n, 's')
+            else:
+                result = build_pairwise_expression_with_indices(n, indices_sorted, 's')
+            return result, True
+    
+    # Step 4: 全FP32也不行，尝试混合精度（FP32底层 + FP64顶层）
+    # 优化：使用与Step 2相同的采样策略
+    for switch in switch_points:
+        mixed_sum = mixed_pairwise_sum(values_sorted, 1, 2, switch)  # FP32底层 + FP64顶层
+        if math.isfinite(mixed_sum):
+            mixed_error = abs(mixed_sum - exact_sum) / denom
+            if mixed_error < 1e-20:
+                # 找到了能达到A=0.1的最低成本混合精度
+                if sort_key is None:
+                    result = build_mixed_expression(n, 's', 'd', switch)
+                else:
+                    result = build_mixed_expression_with_indices(n, indices_sorted, 's', 'd', switch)
+                return result, True
+    
+    # Step 5: 全都不行，使用FP64（保证精度）
+    if sort_key is None:
+        result = build_pairwise_expression(n, 'd')
+    else:
+        result = build_pairwise_expression_with_indices(n, indices_sorted, 'd')
+    return result, False
+
+def build_pairwise_expression_with_indices(n, indices, precision_char):
+    """
+    构建pairwise求和表达式（支持自定义索引顺序）
+    O(N)时间复杂度
+    """
+    if n == 0:
+        return "0"
+    if n == 1:
+        return str(indices[0])
+    
+    # 初始化叶子节点（使用自定义索引）
+    nodes = [str(idx) for idx in indices]
+    
+    while len(nodes) > 1:
+        next_nodes = []
+        for i in range(0, len(nodes), 2):
+            if i + 1 < len(nodes):
+                expr = "{" + precision_char + ":" + nodes[i] + "," + nodes[i + 1] + "}"
+                next_nodes.append(expr)
+            else:
+                next_nodes.append(nodes[i])
+        nodes = next_nodes
+    
+    return nodes[0]
+
+def build_mixed_expression_with_indices(n, indices, bottom_char, top_char, switch_level):
+    """
+    构建混合精度表达式（支持自定义索引顺序）
+    O(N)时间复杂度
+    """
+    if n == 0:
+        return "0"
+    if n == 1:
+        return str(indices[0])
+    
+    nodes = [str(idx) for idx in indices]
+    level = 0
+    
+    while len(nodes) > 1:
+        next_nodes = []
+        prec_char = bottom_char if level < switch_level else top_char
+        
+        for i in range(0, len(nodes), 2):
+            if i + 1 < len(nodes):
+                expr = "{" + prec_char + ":" + nodes[i] + "," + nodes[i + 1] + "}"
+                next_nodes.append(expr)
+            else:
+                next_nodes.append(nodes[i])
+        nodes = next_nodes
+        level += 1
+    
+    return nodes[0]
+
+def try_strategy_with_separation(values, n):
+    """
+    尝试正负分离策略：先分别对正数和负数求和，然后相加
+    尝试所有精度策略：
+    
+    参数：
+    - values: 数据值列表
+    - n: 数据个数
+    
+    返回：(result_expr, success)
+    """
+    indices = list(range(1, n + 1))
+    
+    # 分离正数和负数
+    positive_data = [(v, idx) for v, idx in zip(values, indices) if v > 0]
+    negative_data = [(v, idx) for v, idx in zip(values, indices) if v < 0]
+    zero_data = [(v, idx) for v, idx in zip(values, indices) if v == 0]
+    
+    positive_values = [v for v, _ in positive_data]
+    negative_values = [v for v, _ in negative_data]
+    zero_values = [v for v, _ in zero_data]
+    
+    # 计算FP64精确和（基准）
+    exact_sum = pairwise_sum_with_precision(values, 2)
+    denom = max(abs(exact_sum), 1e-200)
+    
+    # 计算总层数（用于混合精度，使用整个数组的层数作为统一标准）
+    total_levels = 0
+    temp_n = n
+    while temp_n > 1:
+        temp_n = (temp_n + 1) // 2
+        total_levels += 1
+    if total_levels == 0:
+        total_levels = 1  # 至少为1
+    
+    # 策略1: 全FP16
+    pos_sum = pairwise_sum_with_precision(positive_values, 0) if positive_values else 0.0
+    neg_sum = pairwise_sum_with_precision(negative_values, 0) if negative_values else 0.0
+    zero_sum = sum(zero_values) if zero_values else 0.0
+    total_sum = pos_sum + neg_sum + zero_sum
+    if math.isfinite(total_sum):
+        total_error = abs(total_sum - exact_sum) / denom
+        if total_error < 1e-20:
+            return build_separation_expression(positive_data, negative_data, zero_data, 'h'), True
+    
+    # 策略2: 混合FP16+FP32（对正数和负数分别尝试）
+    # 优化：减少尝试次数
+    if n > 5000:
+        # 超大数据集：只尝试顶层和底层
+        switch_points = [total_levels, 1] if total_levels > 1 else [1]
+    elif n > 1000:
+        switch_points = [total_levels, max(1, total_levels // 2), 1]
+    elif n > 100:
+        switch_points = [total_levels, max(1, total_levels * 2 // 3), max(1, total_levels // 3), 1]
+    else:
+        switch_points = list(range(total_levels, 0, -1))
+    
+    for switch in switch_points:
+        pos_sum = mixed_pairwise_sum(positive_values, 0, 1, switch) if positive_values else 0.0
+        neg_sum = mixed_pairwise_sum(negative_values, 0, 1, switch) if negative_values else 0.0
+        zero_sum = sum(zero_values) if zero_values else 0.0
+        total_sum = pos_sum + neg_sum + zero_sum
+        if math.isfinite(total_sum):
+            total_error = abs(total_sum - exact_sum) / denom
+            if total_error < 1e-20:
+                return build_separation_expression_mixed(positive_data, negative_data, zero_data, 'h', 's', switch), True
+    
+    # 策略3: 全FP32
+    pos_sum = pairwise_sum_with_precision(positive_values, 1) if positive_values else 0.0
+    neg_sum = pairwise_sum_with_precision(negative_values, 1) if negative_values else 0.0
+    zero_sum = sum(zero_values) if zero_values else 0.0
+    total_sum = pos_sum + neg_sum + zero_sum
+    if math.isfinite(total_sum):
+        total_error = abs(total_sum - exact_sum) / denom
+        if total_error < 1e-20:
+            return build_separation_expression(positive_data, negative_data, zero_data, 's'), True
+    
+    # 策略4: 混合FP32+FP64（对正数和负数分别尝试）
+    # 优化：使用与策略2相同的采样策略
+    for switch in switch_points:
+        pos_sum = mixed_pairwise_sum(positive_values, 1, 2, switch) if positive_values else 0.0
+        neg_sum = mixed_pairwise_sum(negative_values, 1, 2, switch) if negative_values else 0.0
+        zero_sum = sum(zero_values) if zero_values else 0.0
+        total_sum = pos_sum + neg_sum + zero_sum
+        if math.isfinite(total_sum):
+            total_error = abs(total_sum - exact_sum) / denom
+            if total_error < 1e-20:
+                return build_separation_expression_mixed(positive_data, negative_data, zero_data, 's', 'd', switch), True
+    
+    # 策略5: 全FP64（保证精度）
+    return build_separation_expression(positive_data, negative_data, zero_data, 'd'), False
+
+def build_separation_expression(positive_data, negative_data, zero_data, precision_char):
+    """
+    构建正负分离表达式（单一精度）
+    """
+    parts = []
+    
+    if positive_data:
+        pos_indices = [idx for _, idx in positive_data]
+        if len(pos_indices) == 1:
+            parts.append(str(pos_indices[0]))
+        else:
+            parts.append(build_pairwise_expression_with_indices(len(pos_indices), pos_indices, precision_char))
+    
+    if negative_data:
+        neg_indices = [idx for _, idx in negative_data]
+        if len(neg_indices) == 1:
+            parts.append(str(neg_indices[0]))
+        else:
+            parts.append(build_pairwise_expression_with_indices(len(neg_indices), neg_indices, precision_char))
+    
+    if zero_data:
+        zero_indices = [idx for _, idx in zero_data]
+        if len(zero_indices) == 1:
+            parts.append(str(zero_indices[0]))
+        else:
+            parts.append(build_pairwise_expression_with_indices(len(zero_indices), zero_indices, precision_char))
+    
+    if len(parts) == 0:
+        return "0"
+    elif len(parts) == 1:
+        return parts[0]
+    else:
+        # 使用pairwise方式合并
+        while len(parts) > 1:
+            next_parts = []
+            for i in range(0, len(parts), 2):
+                if i + 1 < len(parts):
+                    expr = "{" + precision_char + ":" + parts[i] + "," + parts[i + 1] + "}"
+                    next_parts.append(expr)
+                else:
+                    next_parts.append(parts[i])
+            parts = next_parts
+        return parts[0]
+
+def build_separation_expression_mixed(positive_data, negative_data, zero_data, bottom_char, top_char, switch_level):
+    """
+    构建正负分离表达式（混合精度）
+    """
+    parts = []
+    
+    if positive_data:
+        pos_indices = [idx for _, idx in positive_data]
+        if len(pos_indices) == 1:
+            parts.append(str(pos_indices[0]))
+        else:
+            parts.append(build_mixed_expression_with_indices(len(pos_indices), pos_indices, bottom_char, top_char, switch_level))
+    
+    if negative_data:
+        neg_indices = [idx for _, idx in negative_data]
+        if len(neg_indices) == 1:
+            parts.append(str(neg_indices[0]))
+        else:
+            parts.append(build_mixed_expression_with_indices(len(neg_indices), neg_indices, bottom_char, top_char, switch_level))
+    
+    if zero_data:
+        zero_indices = [idx for _, idx in zero_data]
+        if len(zero_indices) == 1:
+            parts.append(str(zero_indices[0]))
+        else:
+            # 零值使用bottom精度
+            parts.append(build_pairwise_expression_with_indices(len(zero_indices), zero_indices, bottom_char))
+    
+    if len(parts) == 0:
+        return "0"
+    elif len(parts) == 1:
+        return parts[0]
+    else:
+        # 使用top精度合并
+        while len(parts) > 1:
+            next_parts = []
+            for i in range(0, len(parts), 2):
+                if i + 1 < len(parts):
+                    expr = "{" + top_char + ":" + parts[i] + "," + parts[i + 1] + "}"
+                    next_parts.append(expr)
+                else:
+                    next_parts.append(parts[i])
+            parts = next_parts
+        return parts[0]
+
 def solve():
     """
     主函数 - 优雅的O(N log N)算法
     
     核心策略：
     1. 用FP64计算精确和（基准）
-    2. 依次检查：全FP16 -> 混合FP16+FP32 -> 全FP32 -> 全FP64
-    3. 选择能达到A=0.1的最低成本方案
+    2. 依次检查：全FP16 -> 混合FP16+FP32 -> 混合FP32+FP64 -> 全FP32 -> 全FP64
+    3. 对每种策略，尝试不同的排序方式：
+       - 原始顺序
+       - 绝对值排序（从大到小）
+       - 正负分离（正数一组，负数一组）
+       - 正负分离+绝对值排序
+    4. 选择能达到A=0.1的最低成本方案
     
-    混合精度策略：底层用FP16（成本低），顶层用FP32/FP64（保精度）
+    混合精度策略：底层用低精度（成本低），顶层用高精度（保精度）
     只需尝试log(N)个switch点，总复杂度O(N log N)
     """
     if len(sys.argv) < 3:
@@ -1166,55 +1515,79 @@ def solve():
     # 读取数据
     values = [float(content[i + 1]) for i in range(n)]
     
-    # Step 1: 计算FP64精确和（基准）
-    exact_sum = pairwise_sum_with_precision(values, 2)
-    denom = max(abs(exact_sum), 1e-200)
+    best_result = None
+    best_success = False
     
-    # Step 2: 检查全FP16
-    fp16_sum = pairwise_sum_with_precision(values, 0)
-    if math.isfinite(fp16_sum):
-        fp16_error = abs(fp16_sum - exact_sum) / denom
-        if fp16_error < 1e-20:
-            # 全FP16够精确，直接使用（成本最低）
-            result = build_pairwise_expression(n, 'h')
+    # 策略1: 尝试正负分离策略（最高优先级，因为可能更精确）
+    # 优化：对于大数据集（>5000），跳过正负分离策略以节省时间
+    if n <= 5000:
+        try:
+            result, success = try_strategy_with_separation(values, n)
+            if success:
+                best_result = result
+                best_success = True
+            elif best_result is None:
+                best_result = result
+        except Exception as e:
+            pass
+        
+        # 如果正负分离策略成功，直接返回
+        if best_success:
             with open(output_path, 'w', encoding='utf-8', newline='') as f:
-                f.write(result + '\n')
+                f.write(best_result + '\n')
             return
     
-    # Step 3: 全FP16不行，尝试混合精度（FP16底层 + FP32顶层）
-    # 计算总层数
-    total_levels = 0
-    temp_n = n
-    while temp_n > 1:
-        temp_n = (temp_n + 1) // 2
-        total_levels += 1
+    # 策略2: 尝试不同的排序策略
+    # 优化：对于大数据集，只尝试最有效的策略
+    if n > 1000:
+        # 大数据集：只尝试最有效的2-3种策略
+        strategies = [
+            (None, True, "原始顺序"),
+            (abs, True, "绝对值降序"),
+        ]
+    elif n > 100:
+        # 中等数据集：尝试更多策略
+        strategies = [
+            (None, True, "原始顺序"),
+            (abs, True, "绝对值降序"),
+            (abs, False, "绝对值升序"),
+            (lambda x: (x < 0, -abs(x)), False, "正负分离+绝对值降序"),
+        ]
+    else:
+        # 小数据集：尝试所有策略
+        strategies = [
+            (None, True, "原始顺序"),
+            (abs, True, "绝对值降序"),
+            (abs, False, "绝对值升序"),
+            (lambda x: (x < 0, -abs(x)), False, "正负分离+绝对值降序"),
+            (lambda x: (x < 0, abs(x)), False, "正负分离+绝对值升序"),
+        ]
     
-    # 从顶层开始，逐步增加FP32的层数，直到误差足够小
-    for switch in range(total_levels, 0, -1):
-        mixed_sum = mixed_pairwise_sum(values, 0, 1, switch)  # FP16底层 + FP32顶层
-        if math.isfinite(mixed_sum):
-            mixed_error = abs(mixed_sum - exact_sum) / denom
-            if mixed_error < 1e-20:
-                # 找到了能达到A=0.1的最低成本混合精度
-                result = build_mixed_expression(n, 'h', 's', switch)
+    # 按优先级尝试各个策略
+    for sort_key, sort_desc, strategy_name in strategies:
+        try:
+            result, success = try_strategy_with_sorting(values, n, sort_key, sort_desc)
+            if success:
+                # 找到满足精度要求的解，直接返回
                 with open(output_path, 'w', encoding='utf-8', newline='') as f:
                     f.write(result + '\n')
                 return
+            elif best_result is None:
+                # 保存第一个结果作为备选
+                best_result = result
+        except Exception as e:
+            # 如果某个策略出错，继续尝试下一个
+            continue
     
-    # Step 4: FP16+FP32混合也不行，检查全FP32
-    fp32_sum = pairwise_sum_with_precision(values, 1)
-    if math.isfinite(fp32_sum):
-        fp32_error = abs(fp32_sum - exact_sum) / denom
-        if fp32_error < 1e-20:
-            result = build_pairwise_expression(n, 's')
-            with open(output_path, 'w', encoding='utf-8', newline='') as f:
-                f.write(result + '\n')
-            return
+    # 如果所有策略都失败，使用最后一个结果（FP64全精度）
+    if best_result is None:
+        # 使用原始顺序的FP64结果
+        result, _ = try_strategy_with_sorting(values, n, None, True)
+        best_result = result
     
-    # Step 5: 全都不行，使用FP64（保证精度）
-    result = build_pairwise_expression(n, 'd')
+    # 输出结果
     with open(output_path, 'w', encoding='utf-8', newline='') as f:
-        f.write(result + '\n')
+        f.write(best_result + '\n')
 
 if __name__ == "__main__":
     solve()

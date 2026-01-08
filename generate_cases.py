@@ -512,6 +512,84 @@ def main():
         (30, "high_penalty_split", "74.txt"),  # 高P case：数据分割
         (50, "high_penalty_extreme_split", "75.txt"),  # 高P case：极端分割
         (80, "high_penalty_mixed_range", "76.txt"),  # 高P case：混合范围
+        
+        # 77-100: 新增挑战性case
+        # 混合精度优化场景
+        (150, "fp16_perfect_medium_range", "77.txt"),  # 中等N，可能使用混合精度
+        (200, "fp16_perfect_mixed_powers", "78.txt"),  # 中等N，混合2的幂次
+        (300, "integers", "79.txt"),  # 整数case，可能使用FP16
+        (250, "powers_of_2", "80.txt"),  # 2的幂次，可能使用FP16
+        
+        # 大N挑战性case
+        (5000, "cancellation", "81.txt"),  # 大N抵消case
+        (3000, "mixed_sign", "82.txt"),  # 大N混合符号
+        (2000, "precision_test", "83.txt"),  # 大N精度测试
+        (1500, "small_range", "84.txt"),  # 大N小范围
+        
+        # 特殊数值模式
+        (120, "harmonic", "85.txt"),  # 调和级数
+        (180, "exponential_growth", "86.txt"),  # 指数增长
+        (160, "exponential_decay", "87.txt"),  # 指数衰减
+        (140, "sparse_large", "88.txt"),  # 稀疏大数
+        (170, "sparse_small", "89.txt"),  # 稀疏小数
+        
+        # 高精度要求case
+        (220, "precision_loss_high_error", "90.txt"),  # 高精度损失
+        (190, "near_fp16_max", "91.txt"),  # 接近FP16最大值
+        (210, "near_fp16_min", "92.txt"),  # 接近FP16最小值
+        (240, "mixed_precision", "93.txt"),  # 混合精度范围
+        
+        # 边界测试case
+        (500, "zero_mixed", "94.txt"),  # 包含零的混合
+        (400, "constant", "95.txt"),  # 常数case
+        (350, "two_values", "96.txt"),  # 只有两个值
+        
+        # 极端case
+        (600, "large_range", "97.txt"),  # 大范围数值
+        (450, "poor_fp16_large_range", "98.txt"),  # 差FP16大范围
+        (550, "poor_fp16_non_simple", "99.txt"),  # 差FP16非简单数值
+        (8000, "very_large_n", "100.txt"),  # 超大N性能测试
+        
+        # 101-130: 更困难的挑战性case
+        # 超大N + 困难数据特征
+        (10000, "poor_fp16_large_range", "101.txt"),  # 超大N + 差FP16大范围
+        (10000, "cancellation", "102.txt"),  # 超大N + 大数抵消
+        (10000, "high_penalty_alternating", "103.txt"),  # 超大N + 高P交替访问
+        (10000, "high_penalty_scattered", "104.txt"),  # 超大N + 高P分散数据
+        (10000, "precision_loss_high_error", "105.txt"),  # 超大N + 高精度损失
+        (10000, "mixed_precision", "106.txt"),  # 超大N + 混合精度范围
+        
+        # 大N + 极端数据分布
+        (5000, "high_penalty_extreme_split", "107.txt"),  # 大N + 极端分割
+        (5000, "high_penalty_mixed_range", "108.txt"),  # 大N + 混合范围
+        (5000, "high_penalty_large_gap", "109.txt"),  # 大N + 大间隙
+        (5000, "large_range", "110.txt"),  # 大N + 大范围数值
+        (5000, "poor_fp16_non_simple", "111.txt"),  # 大N + 差FP16非简单数值
+        (5000, "poor_fp16_low_simple_ratio", "112.txt"),  # 大N + 差FP16低简单比例
+        
+        # 中等大N + 组合困难特征
+        (3000, "high_penalty_alternating", "113.txt"),  # 中等大N + 高P交替
+        (3000, "cancellation", "114.txt"),  # 中等大N + 大数抵消
+        (3000, "precision_loss_high_error", "115.txt"),  # 中等大N + 精度损失
+        (3000, "poor_fp16_large_range", "116.txt"),  # 中等大N + 差FP16大范围
+        (3000, "mixed_precision", "117.txt"),  # 中等大N + 混合精度
+        (3000, "high_penalty_scattered", "118.txt"),  # 中等大N + 高P分散
+        
+        # 超大N + 特殊数值模式
+        (12000, "very_large_n", "119.txt"),  # 超大N性能测试
+        (15000, "cancellation", "120.txt"),  # 超大N + 大数抵消
+        (15000, "mixed_sign", "121.txt"),  # 超大N + 混合符号
+        (12000, "high_penalty_mixed_range", "122.txt"),  # 超大N + 高P混合范围
+        (15000, "poor_fp16_large_range", "123.txt"),  # 超大N + 差FP16大范围
+        (12000, "precision_test", "124.txt"),  # 超大N + 精度测试
+        
+        # 极端困难组合
+        (8000, "high_penalty_extreme_split", "125.txt"),  # 大N + 极端分割
+        (8000, "cancellation", "126.txt"),  # 大N + 大数抵消
+        (8000, "precision_loss_high_error", "127.txt"),  # 大N + 高精度损失
+        (8000, "high_penalty_large_gap", "128.txt"),  # 大N + 大间隙
+        (8000, "poor_fp16_non_simple", "129.txt"),  # 大N + 差FP16非简单数值
+        (8000, "high_penalty_alternating", "130.txt"),  # 大N + 高P交替访问
     ]
     
     for n, case_type, filename in test_cases:
@@ -519,7 +597,8 @@ def main():
         generate_case(n, case_type, output_path)
     
     print(f"\nGenerated {len(test_cases)} test cases in {cases_dir}/")
-    print(f"N range: 5 to {max(n for n, _, _ in test_cases)}")
+    print(f"N range: 2 to {max(n for n, _, _ in test_cases)}")
+    print(f"Total cases: {len(test_cases)} (including 30 new challenging cases: 101-130)")
 
 if __name__ == "__main__":
     main()
